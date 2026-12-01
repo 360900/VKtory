@@ -181,3 +181,12 @@ measurements below, full screen + VRR as the normal way the game runs.
   pair did not fire in that run (timing-dependent).
 - **What holds:** the renderer touches the fence and the swapchain only when `Out::queued` is 0 (comment at the check in
   `show`).
+
+## The compile line's blend read past its panel (2026-12-01)
+
+- `present/blend.frag` indexed the panel's buffer by the fragment's position without a bound, and
+  helper invocations outside the quad read too: up to a row past the buffer. RADV reads on.
+  NVIDIA's driver (620.73) takes an MMU fault and loses the device at the first present that shows
+  the line, the world's start (Xid 13, 109, 31; `VK_EXT_device_fault` named the page after the
+  panel's buffer). The coordinates are clamped to the panel now; 10 world runs since without a
+  fault there.
