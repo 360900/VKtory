@@ -178,7 +178,8 @@ Code: `crates/victory-hle/src/modules/umem.rs` (pool part) and `xmem.rs` (`show_
 CPU read), views/re-point/unview/decommit/recommit, `gpu_address_of` boundaries, multi-extent + chunk reuse,
 spill (vram_limit), 4 writer + 3 reader threads churn, protect/no-access commit, lazy pool + spill + release.
 `tests/sparse_mode.rs` (3): bias identity for all kinds, GPU access through second-address views, pools.
-`tests/identity_probe.rs`, `tests/sparse_probe.rs`: the experiments behind findings 1-4. `tests/bench.rs`: timings.
+`tests/identity_probe.rs`, `tests/sparse_probe.rs`: the experiments behind findings 1-4. `tests/host_probe.rs`
+(ignored): host memory behind a window, NVIDIA's chunk source. `tests/bench.rs`: timings.
 Unit tests: lookup (boundaries, concurrency), free list.
 
 Timings (release, RX 9070 XT, 64 KiB view, default 64 MiB chunks):

@@ -70,6 +70,7 @@ running-the-game.md (how to run), then your topic.
 | File | Topic |
 | --- | --- |
 | [memory-placement.md](memory-placement.md) | umem: VRAM/GTT kinds, CPU read bandwidth, GPU VA limits, the memory table, the page pool, demotion to RAM |
+| [nvidia.md](nvidia.md) | NVIDIA's driver: host memory behind the windows, window addresses below 2^40, descriptor sizes and limits, formats it lacks, faults, a validation run, what is open |
 | [memory-timeline.md](memory-timeline.md) | What holes in title memory are (UMEM_TIMELINE): texture holes = partial re-poll of streamed-out textures, strict-abort views = title-crash zeroed words, title memory outside umem counted (host heap via CPU only) |
 | [flatva.md](flatva.md) | title memory as one flat GPU range: what exists (sparse windows), the 116 by-address programs, RADV replay/PRT limits, sparse bind cost per range, merge ceiling, VA footprint |
 | [shaders-dxil-spirv.md](shaders-dxil-spirv.md) | victory-shader to DXIL to SPIR-V: coverage, interface, coherence, Proton's dxil-spirv overflow, translator ports and the prewarm loop limit |

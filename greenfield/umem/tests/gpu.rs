@@ -12,7 +12,7 @@ fn commit_each_kind_cpu_gpu_roundtrip() {
         let w = window(64 * MIB);
         let a = h.mem.commit(kind, w, 4 * MIB).expect("commit a");
         let b = h.mem.commit(kind, w + 8 * MIB as usize, 4 * MIB).expect("commit b");
-        assert_eq!(a.kind, kind);
+        assert_eq!(a.kind, h.mem.placed(kind));
         // another view of block a, at 32 MiB, offset 1 MiB
         h.mem.view(&a, MIB, MIB, w + 32 * MIB as usize).unwrap();
         unsafe {
@@ -199,6 +199,7 @@ fn large_commit_extents_and_chunk_reuse() {
 fn vram_full_spills_to_gtt_write_combined() {
     let cfg = Config { vram_limit: Some(32 * MIB), ..small_cfg() };
     let h = harness(cfg);
+    if h.mem.placed(Kind::Vram) != Kind::Vram { return println!("  no VRAM kind on this driver: nothing spills"); }
     let w = window(256 * MIB);
     let mut blocks = Vec::new();
     for i in 0..4 {
@@ -280,7 +281,7 @@ fn protect_and_noaccess_commit() {
     let w = window(16 * MIB);
     // committed no-access (kind decided by attributes, not protection), opened later
     let b = h.mem.commit_prot(Kind::Vram, w, MIB, Prot::None).unwrap();
-    assert_eq!(b.kind, Kind::Vram);
+    assert_eq!(b.kind, h.mem.placed(Kind::Vram));
     assert!(!readable(w));
     h.fill(w, 4096, 0x1234); // the GPU does not care about CPU protection
     h.mem.protect(w, MIB, Prot::ReadWrite).unwrap();
@@ -296,22 +297,25 @@ fn pool_backed_on_demand_with_spill() {
     let cfg = Config { vram_limit: Some(8 * MIB), ..small_cfg() };
     let h = harness(cfg);
     let w = window(2048 * MIB);
+    // Host pages (NVIDIA) have no VRAM kind: nothing spills there.
+    let vram = h.mem.placed(Kind::Vram);
+    let spilled = if vram == Kind::Vram { Kind::GttWriteCombined } else { vram };
     // 1 GiB of pool address space in 4 MiB chunks; only touched chunks get memory
     let pool = h.mem.create_pool(Kind::Vram, GIB, 4 * MIB).unwrap();
-    assert_eq!(h.mem.budget(Kind::Vram).held, 0);
+    assert_eq!(h.mem.budget(vram).held, 0);
     assert_eq!(h.mem.pool_chunk_kind(pool, 0), None);
     let v1 = w;
     let v2 = w + 512 * MIB as usize;
     h.mem.pool_view(pool, 0, 64 * KIB, v1).unwrap(); // chunk 0
-    assert_eq!(h.mem.budget(Kind::Vram).held, 4 * MIB);
+    assert_eq!(h.mem.budget(vram).held, 4 * MIB);
     // the same physical page at a second address, and a view crossing chunk 1/2
     h.mem.pool_view(pool, 0, 64 * KIB, v2).unwrap();
-    assert_eq!(h.mem.budget(Kind::Vram).held, 4 * MIB, "no new backing for a second view");
+    assert_eq!(h.mem.budget(vram).held, 4 * MIB, "no new backing for a second view");
     unsafe { wr(v1 + 16, 99); assert_eq!(rd(v2 + 16), 99); }
     h.mem.pool_view(pool, 4 * MIB + 3 * MIB, 2 * MIB, v1 + MIB as usize).unwrap(); // chunks 1 and 2
-    assert_eq!(h.mem.pool_chunk_kind(pool, 4 * MIB), Some(Kind::Vram));
-    assert_eq!(h.mem.pool_chunk_kind(pool, 8 * MIB), Some(Kind::GttWriteCombined), "limit 8 MiB: third chunk spills");
-    assert_eq!(h.mem.stats().spills, 1);
+    assert_eq!(h.mem.pool_chunk_kind(pool, 4 * MIB), Some(vram));
+    assert_eq!(h.mem.pool_chunk_kind(pool, 8 * MIB), Some(spilled), "limit 8 MiB: third chunk spills");
+    assert_eq!(h.mem.stats().spills, (spilled != vram) as u64);
     // GPU sees views of both kinds
     let mem = |a: usize| h.mem.memory_of(a).unwrap().0;
     assert_ne!(mem(v1 + MIB as usize), mem(v1 + 2 * MIB as usize), "two chunks of two kinds");
@@ -322,10 +326,10 @@ fn pool_backed_on_demand_with_spill() {
     assert!(!readable(v1) && !readable(v2));
     assert_eq!(h.mem.pool_chunk_kind(pool, 0), None);
     h.mem.pool_view(pool, 0, 64 * KIB, v2).unwrap();
-    assert_eq!(h.mem.pool_chunk_kind(pool, 0), Some(Kind::Vram));
+    assert_eq!(h.mem.pool_chunk_kind(pool, 0), Some(vram));
     h.mem.destroy_pool(pool).unwrap();
     assert!(!readable(v2));
-    assert_eq!(h.mem.budget(Kind::Vram).held, 0);
+    assert_eq!(h.mem.budget(vram).held, 0);
     assert_eq!(h.mem.budget(Kind::GttWriteCombined).used, 0);
 }
 

@@ -4,8 +4,10 @@
 //! Vulkan as exportable memory (an opaque fd that is a dma-buf, `EXPORT`), mapped at the title's fixed CPU
 //! address with `mmap(MAP_FIXED | MAP_SHARED)` of the dma-buf fd, and visible
 //! to the GPU as a `VkBuffer` with a device address. See README.md.
+//! (NVIDIA's driver: memfd pages imported as host memory instead, [`Driver`].)
 
 #![deny(unsafe_op_in_unsafe_fn)]
+mod driver;
 mod freelist;
 pub mod lookup;
 mod bindlog;
@@ -22,6 +24,7 @@ pub mod loud;
 pub mod timeline;
 
 use ash::vk;
+use driver::Driver;
 use freelist::FreeList;
 use lookup::{Lookup, RecordData, ADDR_LIMIT, PAGE};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -272,6 +275,9 @@ pub(crate) struct RawChunk {
     buffer: vk::Buffer,
     fd: i32,
     device_address: u64,
+    /// Where the imported pages are mapped, `size` bytes (`Driver::host`; else 0).
+    host: usize,
+    size: u64,
 }
 
 struct Chunk {
@@ -281,6 +287,7 @@ struct Chunk {
     fd: i32,
     size: u64,
     device_address: u64,
+    host: usize,
     free: FreeList,
     dedicated: bool,
 }
@@ -404,6 +411,7 @@ impl State {
 
 pub struct Memory {
     cfg: Config,
+    drv: Driver,
     _entry: ash::Entry,
     instance: ash::Instance,
     pdev: vk::PhysicalDevice,
@@ -544,24 +552,26 @@ impl Memory {
             };
             let avail = instance.enumerate_device_extension_properties(pdev)?;
             let has = |n: &std::ffi::CStr| avail.iter().any(|e| e.extension_name_as_c_str().map(|x| x == n).unwrap_or(false));
-            for need in [ash::khr::external_memory_fd::NAME] {
-                if !has(need) { return Err(Error::Setup(format!("missing device extension {need:?}"))); }
-            }
-            // The title windows are sparse buffers that bind exported chunks (`window`): the driver
-            // must offer the export (`EXPORT`) for that kind of buffer. Deliberately unhandled otherwise
+            let mut drvp = vk::PhysicalDeviceDriverProperties::default();
+            instance.get_physical_device_properties2(pdev, &mut vk::PhysicalDeviceProperties2::default().push_next(&mut drvp));
+            let drv = Driver::of(drvp.driver_id)?;
+            (cfg.log)(if drv.host { "umem: chunks are host pages (VK_EXT_external_memory_host), binds in 64 KiB" } else { "umem: chunks are the driver's dma-bufs" });
+            if !has(drv.ext()) { return Err(Error::Setup(format!("missing device extension {:?}", drv.ext()))); }
+            // The title windows are sparse buffers that bind the chunks (`window`): the driver
+            // must offer their handle type (`Driver::handle`) for that kind of buffer. Deliberately unhandled otherwise
             // (AGENTS.md rule 36): binding exported memory into a buffer without it is invalid.
             {
                 let (flags, usage) = window_kind();
                 let info = vk::PhysicalDeviceExternalBufferInfo::default().flags(flags).usage(usage)
-                    .handle_type(EXPORT);
+                    .handle_type(drv.handle());
                 let mut props = vk::ExternalBufferProperties::default();
                 instance.get_physical_device_external_buffer_properties(pdev, &info, &mut props);
-                if !props.external_memory_properties.compatible_handle_types.contains(EXPORT) {
-                    return Err(Error::Setup("the driver offers no opaque-fd export for sparse buffers (the title windows): deliberately unhandled".into()));
+                if !props.external_memory_properties.compatible_handle_types.contains(drv.handle()) {
+                    return Err(Error::Setup(format!("the driver offers no {:?} memory for sparse buffers (the title windows): deliberately unhandled", drv.handle())));
                 }
             }
             let has_budget = has(ash::ext::memory_budget::NAME);
-            let mut exts = vec![ash::khr::external_memory_fd::NAME.as_ptr()];
+            let mut exts = vec![drv.ext().as_ptr()];
             if has_budget { exts.push(ash::ext::memory_budget::NAME.as_ptr()); }
             let va_report = va_report && has(ash::ext::device_address_binding_report::NAME);
             if va_report { exts.push(ash::ext::device_address_binding_report::NAME.as_ptr()); }
@@ -707,13 +717,15 @@ impl Memory {
                 find(F::HOST_VISIBLE | F::HOST_COHERENT | F::HOST_CACHED, F::DEVICE_LOCAL),
                 find(F::HOST_VISIBLE | F::HOST_COHERENT, F::DEVICE_LOCAL | F::HOST_CACHED),
             ];
-            let heaps = types.map(|t| t.map(|t| mp.memory_types[t as usize].heap_index).unwrap_or(0));
+            let mut heaps = types.map(|t| t.map(|t| mp.memory_types[t as usize].heap_index).unwrap_or(0));
+            // The VRAM heap is the one device-local memory comes from (NVIDIA's CPU-visible type has a heap of its own, 246 MiB).
+            if let Some(t) = find(F::DEVICE_LOCAL, F::empty()) { heaps[0] = mp.memory_types[t as usize].heap_index; }
             let mut p11 = vk::PhysicalDeviceMaintenance3Properties::default();
             let mut p2 = vk::PhysicalDeviceProperties2::default().push_next(&mut p11);
             instance.get_physical_device_properties2(pdev, &mut p2);
             let max_bo = cfg.max_bo.min(p11.max_memory_allocation_size) / PAGE * PAGE;
             Ok(Memory {
-                cfg, _entry: entry, instance, pdev, device, fdx, queue_family: qf, has_budget, capture_replay, present_wait, sparse_queue, order, device_bias: 0.into(),
+                cfg, drv, _entry: entry, instance, pdev, device, fdx, queue_family: qf, has_budget, capture_replay, present_wait, sparse_queue, order, device_bias: 0.into(),
                 types, heaps, max_bo, lookup: Lookup::new(), state: Mutex::new(State::new()), idle: Condvar::new(),
                 held: Default::default(), used: Default::default(),
             })
@@ -730,6 +742,14 @@ impl Memory {
     pub fn has_capture_replay(&self) -> bool { self.capture_replay }
     /// VK_KHR_present_id and VK_KHR_present_wait are enabled (vkback's display-interval trace).
     pub fn has_present_wait(&self) -> bool { self.present_wait }
+    /// Mappings the GPU sees are multiples of this, in title address and in their block or pool (`queue_bind`).
+    pub fn bind_grain(&self) -> u64 { self.drv.grain }
+    /// The device address asked for title address 0.
+    pub fn bias_request(&self) -> u64 { self.drv.bias }
+    /// The chunks' external memory handle type (an image bound over a chunk declares it too).
+    pub fn chunk_handle(&self) -> vk::ExternalMemoryHandleTypeFlags { self.drv.handle() }
+    /// The kind a request for `kind` is placed in.
+    pub fn placed(&self, kind: Kind) -> Kind { if self.drv.host { Kind::GttCached } else { kind } }
     /// VK_EXT_conservative_rasterization enabled (full_features and offered: no feature struct).
     pub fn has_conservative(&self) -> bool {
         self.cfg.full_features && unsafe { self.instance.enumerate_device_extension_properties(self.pdev) }
@@ -853,76 +873,86 @@ impl Memory {
         let _t = crate::span!("vk new_chunk");
         let _tag = memreport::tag(["umem chunk vram", "umem chunk gtt", "umem chunk gttwc"][kind.index()]);
         let ty = self.types[kind.index()].ok_or(Error::NoMemoryType(kind))?;
+        let handle = self.drv.handle();
+        let (fd, host) = if self.drv.host { driver::host_pages(size)? } else { (-1, 0) };
+        let mut raw = RawChunk { memory: vk::DeviceMemory::null(), buffer: vk::Buffer::null(), fd, device_address: 0, host, size };
         let mut flags = vk::MemoryAllocateFlagsInfo::default().flags(vk::MemoryAllocateFlags::DEVICE_ADDRESS);
-        let mut exp = vk::ExportMemoryAllocateInfo::default().handle_types(EXPORT);
-        // SAFETY: `ty` was checked against this device's types, the export and address flags are
-        // enabled features, and the allocation is owned by `self` until freed.
-        let memory = unsafe { self.device.allocate_memory(&vk::MemoryAllocateInfo::default()
-            .allocation_size(size).memory_type_index(ty).push_next(&mut exp).push_next(&mut flags), None) }
-            .map_err(|e| if e == vk::Result::ERROR_OUT_OF_DEVICE_MEMORY || e == vk::Result::ERROR_OUT_OF_HOST_MEMORY
-                { Error::OutOfMemory(kind) } else { e.into() })?;
-        let mut ext = vk::ExternalMemoryBufferCreateInfo::default().handle_types(EXPORT);
+        let mut exp = vk::ExportMemoryAllocateInfo::default().handle_types(handle);
+        let mut imp = vk::ImportMemoryHostPointerInfoEXT::default().handle_type(handle).host_pointer(host as *mut _);
+        let info = vk::MemoryAllocateInfo::default().allocation_size(size).memory_type_index(ty).push_next(&mut flags);
+        let info = if self.drv.host { info.push_next(&mut imp) } else { info.push_next(&mut exp) };
+        // SAFETY: `ty` was checked against this device's types, the handle type and address flags are
+        // enabled features, and imported pages stay mapped as long as the memory (`free_raw_chunk`).
+        raw.memory = match unsafe { self.device.allocate_memory(&info, None) } {
+            Ok(m) => m,
+            Err(e) => {
+                // SAFETY: `raw` was made here and nothing else names it.
+                unsafe { self.free_raw_chunk(raw) };
+                return Err(if e == vk::Result::ERROR_OUT_OF_DEVICE_MEMORY || e == vk::Result::ERROR_OUT_OF_HOST_MEMORY { Error::OutOfMemory(kind) } else { e.into() });
+            }
+        };
+        let mut ext = vk::ExternalMemoryBufferCreateInfo::default().handle_types(handle);
         use vk::BufferUsageFlags as U;
         // SAFETY: the usage bits are supported by this device and the external-memory info names
-        // the export handle type enabled at creation.
-        let buffer = match unsafe { self.device.create_buffer(&vk::BufferCreateInfo::default().size(size)
+        // the chunks' handle type enabled at creation.
+        let made = unsafe { self.device.create_buffer(&vk::BufferCreateInfo::default().size(size)
             .usage(U::TRANSFER_SRC | U::TRANSFER_DST | U::SHADER_DEVICE_ADDRESS | U::STORAGE_BUFFER
                 | U::UNIFORM_BUFFER | U::VERTEX_BUFFER | U::INDEX_BUFFER | U::INDIRECT_BUFFER
                 | U::STORAGE_TEXEL_BUFFER | U::UNIFORM_TEXEL_BUFFER)
-            .push_next(&mut ext), None) } {
-            Ok(b) => b,
-            Err(e) => { unsafe { self.device.free_memory(memory, None) }; return Err(e.into()); }
-        };
-        // SAFETY: `buffer` was made above and is not bound to a memory yet.
-        let req = unsafe { self.device.get_buffer_memory_requirements(buffer) };
-        let fail = |e: Error| {
-            // SAFETY: both handles were made in this function and are owned by it on every error path.
-            unsafe { self.device.destroy_buffer(buffer, None); self.device.free_memory(memory, None) };
-            e
-        };
-        if req.memory_type_bits & (1 << ty) == 0 { return Err(fail(Error::NoMemoryType(kind))); }
-        // SAFETY: the memory's type was checked against `req` and neither handle is in use yet.
-        if let Err(e) = unsafe { self.device.bind_buffer_memory(buffer, memory, 0) } { return Err(fail(e.into())); }
-        // SAFETY: the buffer was created with SHADER_DEVICE_ADDRESS usage and `device_address` is enabled.
-        let da = unsafe { self.device.get_buffer_device_address(&vk::BufferDeviceAddressInfo::default().buffer(buffer)) };
-        // SAFETY: `memory` was allocated with the `EXPORT` handle type and is still owned here.
-        let fd = match unsafe { self.fdx.get_memory_fd(&vk::MemoryGetFdInfoKHR::default().memory(memory)
-            .handle_type(EXPORT)) } {
-            Ok(fd) => fd,
-            Err(e) => return Err(fail(e.into())),
-        };
-        // The fd is mmapped over title addresses (`map_fd`): an opaque fd that is not a dma-buf is
-        // deliberately unhandled (AGENTS.md rule 36), never mapped.
-        if !dma_buf_fd(fd) {
-            // SAFETY: `fd` was returned just above and is owned here.
-            unsafe { libc::close(fd) };
-            return Err(fail(Error::Setup("the driver's opaque memory fd is not a dma-buf (umem mmaps it): deliberately unhandled".into())));
+            .push_next(&mut ext), None) }.map_err(Error::from).and_then(|b| {
+                raw.buffer = b;
+                // SAFETY: `b` was made above and is unbound; the memory's type is checked against its
+                // requirements before the bind; it has SHADER_DEVICE_ADDRESS usage and `device_address` is enabled.
+                unsafe {
+                    if self.device.get_buffer_memory_requirements(b).memory_type_bits & (1 << ty) == 0 { return Err(Error::NoMemoryType(kind)); }
+                    self.device.bind_buffer_memory(b, raw.memory, 0)?;
+                    raw.device_address = self.device.get_buffer_device_address(&vk::BufferDeviceAddressInfo::default().buffer(b));
+                }
+                if !self.drv.host {
+                    // SAFETY: the memory was allocated with the export handle type and is still owned here.
+                    raw.fd = unsafe { self.fdx.get_memory_fd(&vk::MemoryGetFdInfoKHR::default().memory(raw.memory).handle_type(handle)) }?;
+                    // The fd is mmapped over title addresses (`map_fd`): an opaque fd that is not a dma-buf is
+                    // deliberately unhandled (AGENTS.md rule 36), never mapped.
+                    if !dma_buf_fd(raw.fd) {
+                        return Err(Error::Setup("the driver's opaque memory fd is not a dma-buf (umem mmaps it): deliberately unhandled".into()));
+                    }
+                }
+                Ok(())
+            });
+        match made {
+            Ok(()) => Ok(raw),
+            Err(e) => {
+                // SAFETY: `raw` was made here and nothing else names it.
+                unsafe { self.free_raw_chunk(raw) };
+                Err(e)
+            }
         }
-        Ok(RawChunk { memory, buffer, fd, device_address: da })
     }
 
-    /// Frees a chunk made by [`Self::make_chunk`] that was never booked (no mapping, bind or GPU use named it).
+    /// Frees a chunk's objects: one made by [`Self::make_chunk`] and never booked (no mapping, bind or GPU use
+    /// named it), or a buried one the GPU is done with (`reap`).
     ///
     /// # Safety
     ///
-    /// `raw` must come from `make_chunk` on this device and not have been entered, bound or mapped
-    /// anywhere: closing the fd invalidates the dma-buf mapping.
+    /// `raw` must come from `make_chunk` on this device, and no mapping, bind or GPU use may name it
+    /// any more: closing the fd invalidates the dma-buf mapping.
     pub(crate) unsafe fn free_raw_chunk(&self, raw: RawChunk) {
-        // SAFETY: `fd` is the dma-buf from this chunk and no mapping uses it per contract.
-        unsafe { libc::close(raw.fd) };
-        // SAFETY: the buffer and memory belong to `self.device` and are not in flight per contract.
+        // SAFETY: the buffer and memory (null: never made) belong to `self.device` and are not in flight per contract.
         unsafe { self.device.destroy_buffer(raw.buffer, None) };
         unsafe { self.device.free_memory(raw.memory, None) };
+        // SAFETY: the imported pages and the fd are this chunk's and no mapping uses them per contract.
+        if raw.host != 0 { unsafe { libc::munmap(raw.host as *mut _, raw.size as usize) }; }
+        if raw.fd >= 0 { unsafe { libc::close(raw.fd) }; }
     }
 
     /// Books a chunk made by [`Self::make_chunk`] (under the state lock).
     pub(crate) fn enter_chunk(&self, st: &mut State, kind: Kind, size: u64, dedicated: bool, raw: RawChunk) -> u32 {
-        let RawChunk { memory, buffer, fd, device_address: da } = raw;
+        let RawChunk { memory, buffer, fd, device_address: da, host, .. } = raw;
         let id = st.next_chunk;
         st.next_chunk += 1;
         bindlog::line(format_args!("chunk new {id} mem={:#x} buf={:#x} da={da:#x} size={size:#x} {kind:?}",
             vk::Handle::as_raw(memory), vk::Handle::as_raw(buffer)));
-        st.chunks.insert(id, Chunk { kind, memory, buffer, fd, size, device_address: da,
+        st.chunks.insert(id, Chunk { kind, memory, buffer, fd, size, device_address: da, host,
             free: FreeList::new(size), dedicated });
         st.by_kind[kind.index()].push(id);
         self.held[kind.index()].fetch_add(size, Relaxed);
@@ -939,7 +969,7 @@ impl Memory {
         if let Some(c) = st.chunks.remove(&id) {
             bindlog::line(format_args!("chunk dead {id} da={:#x} size={:#x}", c.device_address, c.size));
             // SAFETY: the chunk was just removed from `st`, so nothing else can name it.
-            unsafe { self.bury(st, c.fd, c.buffer, c.memory) };
+            unsafe { self.bury(st, RawChunk { memory: c.memory, buffer: c.buffer, fd: c.fd, device_address: c.device_address, host: c.host, size: c.size }) };
             st.by_kind[c.kind.index()].retain(|&x| x != id);
             self.held[c.kind.index()].fetch_sub(c.size, Relaxed);
             st.stats.chunks_freed += 1;
@@ -1094,16 +1124,21 @@ impl Memory {
     /// Window (sparse buffer) covering a title address, created on first use.
     fn window(&self, st: &mut State, idx: u64) -> Result<Window> {
         if let Some(w) = st.windows.get(&idx) { return Ok(*w); }
-        let want = BIAS_REQUEST.wrapping_add(idx << WIN_SHIFT);
+        let want = self.drv.bias.wrapping_add(idx << WIN_SHIFT);
         let mut cap = vk::BufferOpaqueCaptureAddressCreateInfo::default().opaque_capture_address(want);
         let (flags, usage) = window_kind();
-        // The chunks bound into this window are exported (`EXPORT`, `make_chunk`), so a sparse
-        // bind of that memory needs the window to declare the same handle type
+        // The chunks bound into this window are external memory (`Driver::handle`, `make_chunk`), so a
+        // sparse bind of that memory needs the window to declare the same handle type
         // (VUID-VkSparseMemoryBind-memory-02730). That the driver offers it is checked at setup.
-        let mut ext = vk::ExternalMemoryBufferCreateInfo::default().handle_types(EXPORT);
+        let mut ext = vk::ExternalMemoryBufferCreateInfo::default().handle_types(self.drv.handle());
         let ci = vk::BufferCreateInfo::default().size(WIN_SIZE).flags(flags).usage(usage)
             .push_next(&mut cap).push_next(&mut ext);
         let buffer = unsafe { self.device.create_buffer(&ci, None)? };
+        // NVIDIA's windows name device-local memory only and bind the imported pages all the same (nvidia.md, "Memory").
+        let types = unsafe { self.device.get_buffer_memory_requirements(buffer) }.memory_type_bits;
+        if let Some(t) = Kind::ALL.iter().filter_map(|&k| self.types[self.placed(k).index()]).find(|t| st.windows.is_empty() && types & (1 << t) == 0) {
+            self.log(&format!("umem: the sparse windows take memory types {types:#x}, the chunks are type {t}: bound outside the specification"));
+        }
         let da = unsafe { self.device.get_buffer_device_address(&vk::BufferDeviceAddressInfo::default().buffer(buffer)) };
         // RADV adds a constant (its PRT bit) to sparse addresses; it must be the same for all windows.
         let bias = da.wrapping_sub(idx << WIN_SHIFT);

@@ -61,6 +61,7 @@ fn probe_identity_biased() { probe(BIAS); }
 fn probe(bias: u64) {
     println!("  === bias {bias:#x}");
     let h = harness(small_cfg());
+    if h.mem.placed(Kind::Vram) != Kind::Vram { return println!("  chunks are host pages on this driver: no dma-buf memory to place"); }
     println!("  capture/replay feature: {}", h.mem.has_capture_replay());
     assert!(h.mem.has_capture_replay());
     unsafe {

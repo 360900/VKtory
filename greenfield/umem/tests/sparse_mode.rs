@@ -177,9 +177,12 @@ fn kinds_and_memory_without_the_state_lock() {
     let w = window_low(64 * MIB);
     let a = h.mem.commit(Kind::GttCached, w, MIB).unwrap();
     let b = h.mem.commit(Kind::GttWriteCombined, w + 8 * MIB as usize, MIB).unwrap();
-    assert_eq!(h.mem.kinds_in(w, 16 * MIB), vec![Kind::GttCached, Kind::GttWriteCombined], "across the hole between them");
+    let wc = h.mem.placed(Kind::GttWriteCombined);
+    let mut both = vec![Kind::GttCached, wc];
+    both.dedup();
+    assert_eq!(h.mem.kinds_in(w, 16 * MIB), both, "across the hole between them");
     assert_eq!(h.mem.kinds_in(w + 2 * MIB as usize, 4 * MIB), vec![], "only the hole");
-    assert_eq!(h.mem.kinds_in(w + 8 * MIB as usize + 4096, 1), vec![Kind::GttWriteCombined]);
+    assert_eq!(h.mem.kinds_in(w + 8 * MIB as usize + 4096, 1), vec![wc]);
     let v = w + 32 * MIB as usize;
     h.mem.view(&a, 128 * KIB, 256 * KIB, v).unwrap();
     let own = h.mem.memory_of(w + 128 * KIB as usize).unwrap();
@@ -225,9 +228,12 @@ fn an_unbind_waits_for_reads_in_flight() {
         d.queue_submit(h.queue, &[vk::SubmitInfo::default().command_buffers(&cbs).wait_semaphores(&ws).wait_dst_stage_mask(&st)
             .signal_semaphores(&ss).push_next(&mut tsi)], vk::Fence::null()).unwrap();
         h.mem.reader_submitted(1);
-        // The title takes the pages away and commits new ones (another kind: other memory) at the same address.
+        // The title takes the pages away and commits new ones (other memory: `hole` takes the freed piece) at the same address.
+        let old = h.mem.memory_of(w).map(|m| (m.0, m.1));
         h.mem.decommit(&a).unwrap();
+        let hole = h.mem.commit(Kind::GttCached, w + 2 * MIB as usize, 64 * KIB).unwrap();
         let b = h.mem.commit(Kind::Vram, w, 64 * KIB).unwrap();
+        assert_ne!(h.mem.memory_of(w).map(|m| (m.0, m.1)), old);
         for i in 0..16 { wr(w + i * 4, 0xBBBB_0000 + i as u32); }
         let (bt, bv) = h.mem.bind_wait().unwrap();
         std::thread::sleep(std::time::Duration::from_millis(50));
@@ -240,6 +246,7 @@ fn an_unbind_waits_for_reads_in_flight() {
         assert_eq!(rd(w + MIB as usize + 8), 0xBBBB_0002, "later work reads the new pages");
         assert!(h.mem.stats().bind_flushes > 0);
         h.mem.decommit(&b).unwrap();
+        h.mem.decommit(&hole).unwrap();
         h.mem.decommit(&dst).unwrap();
         d.free_command_buffers(h.pool, &cbs);
         h.mem.set_reader_timeline(vk::Semaphore::null());

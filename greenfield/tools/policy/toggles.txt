@@ -72,6 +72,7 @@ UMEM_TIMELINE          debug  1 = title memory mapping timeline: each hole a rea
 UMEM_BINDLOG           debug  umem sparse bind log (device-loss study, bindlog.rs)
 UMEM_MEMREPORT         debug  device memory by owner in the memory line (VRAM study, memreport.rs)
 UMEM_SPARSE            test   umem-test
+UMEM_HOST_CHUNKS       test   1 = NVIDIA's chunk source (imported memfd pages, 64 KiB binds) on another driver (rule 38; umem driver.rs)
 UMEM_UNIX_SO           test   umem-test
 # VICTORY_SHADER_LOOP_LIMIT and the translator's other VICTORY_* switches are read in crates/victory-shader
 # (not walked here); its build.rs lists them (VICTORY_SHADER_SWITCHES) and each one's value keys

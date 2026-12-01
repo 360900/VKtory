@@ -8,7 +8,7 @@ static GPU_TESTS: Mutex<()> = Mutex::new(());
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
 pub struct Harness {
-    pub mem: std::sync::Arc<Memory>,
+    pub mem: std::mem::ManuallyDrop<std::sync::Arc<Memory>>,
     pub queue: vk::Queue,
     pub pool: vk::CommandPool,
     _guard: MutexGuard<'static, ()>,
@@ -20,7 +20,7 @@ pub fn harness(cfg: Config) -> Harness {
     let d = mem.device();
     let queue = unsafe { d.get_device_queue(mem.queue_family(), 0) };
     let pool = unsafe { d.create_command_pool(&vk::CommandPoolCreateInfo::default().queue_family_index(mem.queue_family()), None).unwrap() };
-    Harness { mem: std::sync::Arc::new(mem), queue, pool, _guard: guard }
+    Harness { mem: std::mem::ManuallyDrop::new(std::sync::Arc::new(mem)), queue, pool, _guard: guard }
 }
 
 pub fn small_cfg() -> Config {
@@ -73,10 +73,19 @@ impl Harness {
 }
 
 impl Drop for Harness {
+    /// The device goes here, not when a bind sender thread lets go of it: the next test's cannot have
+    /// its window addresses before (NVIDIA: they are the process's).
     fn drop(&mut self) {
         unsafe {
             self.mem.device().device_wait_idle().ok();
             self.mem.device().destroy_command_pool(self.pool, None);
+            let mut mem = std::mem::ManuallyDrop::take(&mut self.mem);
+            loop {
+                match std::sync::Arc::try_unwrap(mem) {
+                    Ok(m) => break drop(m),
+                    Err(m) => { mem = m; std::thread::yield_now() }
+                }
+            }
         }
     }
 }
@@ -101,6 +110,8 @@ pub fn window_low(len: u64) -> usize {
     let n = NEXT.fetch_add(1, Ordering::SeqCst);
     let mut at = 0x10_0000_0000usize + (n % 32) * 0x4_0000_0000 + (std::process::id() as usize % 16) * 0x40_0000_0000;
     loop {
+        // NVIDIA's own buffers are where windows 5 and 6 would be (nvidia.md).
+        if matches!(at >> 37, 5 | 6) { at = 7 << 37; }
         if let Ok(a) = reserve(Some(at), len) { return a; }
         at += 0x1_0000_0000;
     }
