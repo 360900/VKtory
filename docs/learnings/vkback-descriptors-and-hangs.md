@@ -81,3 +81,12 @@ Done since: batched replay on them (handoff-vkback-batching.md), then direct wri
   **Correction:** only about 63 s of it was compiling; the warm run still took 92.6 s,
   91 s of which was the per-texture memory restore in the texture provider (fixed in
   b2be2a4d, see vkback-pitfalls.md). Warm batched: 2.55 s.
+
+## Descriptor buffers are bound once a command buffer (2026-12-02)
+
+- `vkCmdBindDescriptorBuffersEXT` unsets the offsets set before it for every bind point. The
+  recorder bound the two buffers (the same two for the whole run) again at each bind point's first
+  layout and set that bind point's offsets only: in a command buffer with draws and dispatches the
+  bind point bound first went on without valid offsets. RADV and NVIDIA's driver both kept reading
+  the old ones, nothing showed. Now the buffers are bound at a command buffer's first layout
+  (`desccheck::Bound::bound`, tape.rs `Op::BindDescriptors`) and the offsets per bind point.

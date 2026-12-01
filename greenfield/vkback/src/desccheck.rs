@@ -78,14 +78,18 @@ pub fn take_notes() -> Vec<(&'static str, u64, String)> {
 pub struct Bound(Cell<(u64, [bool; 2])>);
 
 impl Bound {
-    /// A descriptor-buffer bind into `cb` for bind point `i` (0 graphics, 1 compute).
-    pub fn bound(&self, cb: vk::CommandBuffer, i: usize) {
+    /// A descriptor-buffer bind into `cb` for bind point `i` (0 graphics, 1 compute). True: its first, which
+    /// binds the buffers; binding them again would unset the other bind point's offsets
+    /// (vkCmdBindDescriptorBuffersEXT).
+    pub fn bound(&self, cb: vk::CommandBuffer, i: usize) -> bool {
         let (c, mut b) = self.0.get();
         if c != cb.as_raw() {
             b = [false; 2];
         }
+        let first = b == [false; 2];
         b[i] = true;
         self.0.set((cb.as_raw(), b));
+        first
     }
 
     /// `cb` was just allocated or opened: a handle the last one had (recycled) starts unbound.
@@ -164,14 +168,15 @@ mod tests {
         let b = Bound::default();
         let (c1, c2) = (vk::CommandBuffer::from_raw(0x1000), vk::CommandBuffer::from_raw(0x2000));
         assert!(!b.has(c1, 0));
-        b.bound(c1, 0);
-        assert!(b.has(c1, 0) && !b.has(c1, 1) && !b.has(c2, 0));
+        assert!(b.bound(c1, 0), "the command buffer's first bind takes the buffers");
+        assert!(!b.bound(c1, 1) && !b.bound(c1, 0), "later binds only set offsets");
+        assert!(b.has(c1, 0) && b.has(c1, 1) && !b.has(c2, 0));
         b.fresh(c2);
         assert!(b.has(c1, 0), "another handle allocated: c1 keeps its bind");
         // The same handle handed out again (recycled): unbound until bound in the new recording.
         b.fresh(c1);
         assert!(!b.has(c1, 0));
-        b.bound(c2, 1);
+        assert!(b.bound(c2, 1));
         assert!(b.has(c2, 1) && !b.has(c1, 1));
     }
 
