@@ -16,6 +16,7 @@ pub mod census;
 pub mod lockwait;
 use std::sync::atomic::Ordering::Relaxed;
 mod binds;
+mod fault;
 pub mod switches;
 mod mapping;
 pub mod loud;
@@ -610,6 +611,7 @@ impl Memory {
                 let mut border = vk::PhysicalDeviceCustomBorderColorFeaturesEXT::default();
                 let mut image64 = vk::PhysicalDeviceShaderImageAtomicInt64FeaturesEXT::default();
                 let mut deriv = vk::PhysicalDeviceComputeShaderDerivativesFeaturesNV::default();
+                let mut fault = vk::PhysicalDeviceFaultFeaturesEXT::default();
                 let mut exts = exts.clone();
                 let mut g2 = vk::PhysicalDeviceFeatures2::default().push_next(&mut g11).push_next(&mut g12).push_next(&mut g13);
                 if has(ash::ext::mesh_shader::NAME) { exts.push(ash::ext::mesh_shader::NAME.as_ptr()); }
@@ -654,6 +656,8 @@ impl Memory {
                 // and mesh programs): VUID-VkShaderModuleCreateInfo-pCode-08740/-08742 and
                 // RuntimeSpirv-meshAndTaskShaderDerivatives-10153 without the KHR feature.
                 if has(KHR_COMPUTE_SHADER_DERIVATIVES) { exts.push(KHR_COMPUTE_SHADER_DERIVATIVES.as_ptr()); g2 = g2.push_next(&mut deriv); }
+                // The driver's account of a lost device (fault.rs).
+                if has(ash::ext::device_fault::NAME) { exts.push(ash::ext::device_fault::NAME.as_ptr()); g2 = g2.push_next(&mut fault); }
                 // Every queried feature stays on, robustBufferAccess included: robustBufferAccess2 requires it
                 // (VUID-VkPhysicalDeviceRobustness2FeaturesEXT-robustBufferAccess2-04000), and vkd3d-proton
                 // enables both (device.c:2625 requires robustness2; it never turns robustBufferAccess off).

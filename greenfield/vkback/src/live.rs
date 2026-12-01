@@ -397,7 +397,8 @@ impl Live {
                 self.lost_handled = true;
                 // Remaps are not waited for any more (the remapper maps what is left in order).
                 crate::maporder::stop();
-                (self.log)(&format!("vkback live: DEVICE LOST at present {}; the renderer stops recording and frees its work (issues: {:?})", self.stats.presents, self.be.issues.iter().filter(|(k, _)| k.contains("lost") || k.contains("failed")).collect::<Vec<_>>()));
+                let fault = self.be.d.keep.as_ref().and_then(|m| m.device_fault()).unwrap_or_else(|| "the driver gives no account".into());
+                (self.log)(&format!("vkback live: DEVICE LOST at present {}: {fault}; the renderer stops recording and frees its work (issues: {:?})", self.stats.presents, self.be.issues.iter().filter(|(k, _)| k.contains("lost") || k.contains("failed")).collect::<Vec<_>>()));
                 self.be.release_after_loss();
             }
             self.answer_signals(d);
