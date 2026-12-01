@@ -261,6 +261,21 @@ pub fn strides_dynamic(bindings: usize) -> bool {
 /// clip" (state.c:3742), which also leaves depth unclamped where the title clips.
 pub static DEPTH_CLIP_EXT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// The constant depth bias and, where a float format stands in for the depth format's 16 bits
+/// (`d16_as_d32`: `fmt::d16_as_d32`), the representation that keeps the console's unit: 2^-16 as 256
+/// units of 2^-24 (VK_EXT_depth_bias_control, which `Dev::from_umem` requires then; vkd3d-proton forces
+/// the same representation for D16 and D24, `vkd3d_get_depth_bias_representation`).
+pub(crate) fn depth_bias(bias: i32, d16_as_d32: bool) -> (f32, Option<vk::DepthBiasRepresentationInfoEXT<'static>>) {
+    if d16_as_d32 {
+        let info = vk::DepthBiasRepresentationInfoEXT::default()
+            .depth_bias_representation(vk::DepthBiasRepresentationEXT::LEAST_REPRESENTABLE_VALUE_FORCE_UNORM)
+            .depth_bias_exact(true);
+        (bias as f32 * 256.0, Some(info))
+    } else {
+        (bias as f32, None)
+    }
+}
+
 /// The rasterizer's depth clamp and, with the extension, its depth clip info for DepthClipEnable `clip`.
 pub(crate) fn depth_clip(clip: bool, ext: bool) -> (bool, Option<vk::PipelineRasterizationDepthClipStateCreateInfoEXT<'static>>) {
     if ext {
@@ -299,13 +314,14 @@ fn make_gfx(dev: &ash::Device, cache: vk::PipelineCache, gx: &Gfx, sci: &[vk::Pi
         umem::loud::fail("pipeline cull mode outside D3D12's 1..3 (none)", || format!("vkback: value {}", g.cull_mode));
     }
     let (clamp, mut clip_info) = depth_clip(g.depth_clip, DEPTH_CLIP_EXT.load(std::sync::atomic::Ordering::Relaxed));
+    let (bias, mut bias_info) = depth_bias(g.depth_bias, fmt::d16_as_d32(g.depth_format));
     let rs = vk::PipelineRasterizationStateCreateInfo::default()
         .depth_clamp_enable(clamp)
         .polygon_mode(if g.fill_mode == 2 { vk::PolygonMode::LINE } else { vk::PolygonMode::FILL })
         .cull_mode(match g.cull_mode { 2 => vk::CullModeFlags::FRONT, 3 => vk::CullModeFlags::BACK, _ => vk::CullModeFlags::NONE })
         .front_face(if g.front_ccw { vk::FrontFace::COUNTER_CLOCKWISE } else { vk::FrontFace::CLOCKWISE })
         .depth_bias_enable(g.depth_bias != 0 || g.slope_scaled_bias != 0.0)
-        .depth_bias_constant_factor(g.depth_bias as f32)
+        .depth_bias_constant_factor(bias)
         .depth_bias_clamp(g.depth_bias_clamp)
         .depth_bias_slope_factor(g.slope_scaled_bias)
         .line_width(1.0);
@@ -322,6 +338,10 @@ fn make_gfx(dev: &ash::Device, cache: vk::PipelineCache, gx: &Gfx, sci: &[vk::Pi
     };
     let rs = match clip_info.as_mut() {
         Some(c) => rs.push_next(c),
+        None => rs,
+    };
+    let rs = match bias_info.as_mut() {
+        Some(b) => rs.push_next(b),
         None => rs,
     };
     // Alpha to coverage and the sample mask (victory-gpu pipeline/host.rs passes BlendState.AlphaToCoverageEnable
@@ -657,7 +677,18 @@ mod tests {
 
 #[cfg(test)]
 mod depth_clip_tests {
-    use super::depth_clip;
+    use super::{depth_bias, depth_clip};
+
+    #[test]
+    fn a_float_stand_in_for_16_bit_depth_keeps_the_bias_unit() {
+        let (bias, info) = depth_bias(-3, false);
+        assert!(bias == -3.0 && info.is_none());
+        let (bias, info) = depth_bias(-3, true);
+        let info = info.unwrap();
+        assert_eq!(bias, -768.0);
+        assert_eq!(info.depth_bias_representation, ash::vk::DepthBiasRepresentationEXT::LEAST_REPRESENTABLE_VALUE_FORCE_UNORM);
+        assert_eq!(info.depth_bias_exact, ash::vk::TRUE);
+    }
 
     #[test]
     fn with_the_extension_depth_is_clamped_and_clipped_by_the_title() {

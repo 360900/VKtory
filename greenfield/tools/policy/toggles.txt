@@ -41,6 +41,7 @@ VKB_LIVE_SHOT          debug  screenshots
 VKB_MSDEBUG            debug  mesh shader debug
 VKB_NO_PIPELINE_CACHE  debug
 VKB_PEEK               debug
+VKB_NO_D16S8           test   1 = D32_SFLOAT_S8_UINT stands in for D16_UNORM_S8_UINT also where the device has it (the path of devices without it, rule 38; dev.rs, fmt.rs)
 VKB_POOL_TRIM_MS       debug runtime  command pool trim interval in ms; 0 = every retire (stress repro of the m2 device loss, residency.rs)
 VKB_DBUF0_SENTINEL     debug  1 = keep the old resource descriptor buffer after the move to BAR, storage bindings -> a canary checked once a second (m2 device-loss test, desccheck.rs)
 VKB_REC_THREADS        tune runtime   threads that record taped lists into Vulkan; 1 = every command on the renderer (tape.rs)
