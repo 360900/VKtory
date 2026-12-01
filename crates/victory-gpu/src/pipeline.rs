@@ -182,12 +182,29 @@ impl Shader {
     }
 }
 
+#[cfg(windows)]
+static HOST: std::sync::OnceLock<(u32, bool)> = std::sync::OnceLock::new();
+
+/// vkback's device as its unix side reports it (umem's `OP_INIT`): its widest subgroup and whether
+/// it is AMD hardware.
+#[cfg(windows)]
+pub fn set_host(lanes: u32, rdna: bool) {
+    if *HOST.get_or_init(|| (lanes, rdna)) != (lanes, rdna) {
+        tracing::error!(lanes, rdna, "a shader was translated before vkback's device was known, for another host");
+    }
+}
+
 /// Tells the translator, once and before the first shader, the host vkback runs shaders on
-/// (`victory_shader::emit::set_vkback_host`, the settings vkback's translate-dir uses too).
+/// (`victory_shader::emit::set_vkback_host`, the settings vkback's translate-dir uses too):
+/// [`set_host`]'s, or without a device (offline tools) RADV on RDNA.
 #[cfg(windows)]
 pub(crate) fn translator_settings() {
     static ONCE: std::sync::Once = std::sync::Once::new();
-    ONCE.call_once(victory_shader::emit::set_vkback_host);
+    ONCE.call_once(|| {
+        let (lanes, rdna) = *HOST.get_or_init(|| victory_shader::emit::VKBACK_HOST);
+        tracing::info!(lanes, rdna, "the translator's host");
+        victory_shader::emit::set_vkback_host(lanes, rdna);
+    });
 }
 
 #[cfg(windows)]

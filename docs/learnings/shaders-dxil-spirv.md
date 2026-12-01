@@ -170,3 +170,26 @@ in `spv-{0,1,2}`):
   queued, then cancelled for a maintainer GPU hold; it is still owed. Baseline m1 (main f2631181 with its
   translate-dir) lost the device 34 s into the boat cutscene before its first shot (fault
   0x8006dad59000, TCP, vkback-submit, 19:02:14): no faces comparison from it.
+
+## The host's subgroups and float controls (2026-12-02)
+
+Measured on an RTX 5080, NVIDIA 620.73: subgroups of 32 lanes, minimum and maximum; DenormPreserve
+for 16-bit floats only. The console's waves are 64 lanes unless a program declares 32.
+
+- vkback tells the translators its device (`shader::Host`, read once from the device): the widest
+  subgroup and whether it is AMD hardware go to translate-dir (`--host LANES,RDNA`) and to
+  victory-gpu (`OP_INIT`), the subgroup range and DenormPreserve for 16 and 64 bits to dxil-probe
+  (`--device`). All of it is in the cache's key (`cache_folder`): each host has its own
+  translations, and every host translates once more after this change.
+- Compute stages ask for at most the device's lanes (`pipejob::stage_size`), mesh and task stages
+  for none.
+- Over the store's 19,108 containers the default host's DXIL is byte for byte what it was before
+  `Host` (translate-dir before and after, 38,217 files).
+- For 32 lanes none fails. 127 of 2,734 compute programs keep lane branches per lane where the
+  64-lane host has 21: 88 "wave-wide branches in a thread group of several console waves" and 19
+  "it needs 64-lane host waves" more. 16 of them are used at the world's start (rule-32 error
+  "pipeline with a program whose lane branches stayed per lane"); their output is inexact.
+- dxil-probe was told RADV's float controls and subgroup range whatever the device: programs with
+  doubles asked for DenormPreserve 64, which this driver lacks
+  (`VUID-RuntimeSpirv-shaderDenormPreserveFloat64-06298` in a validation run, gone with
+  `--device`).

@@ -73,29 +73,33 @@ impl Code {
 pub static WAVES_UNKNOWN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 pub static WAVE32_STAGES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// The required subgroup size of a stage, 0 lanes = none (`None`).
-/// Mesh and task stages keep 64 lanes: RADV compiles mesh shaders as wave64 anyway
+/// The device's widest subgroup (`Dev`, as the translator is told: `shader::Host`).
+pub static LANES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(64);
+
+/// The required subgroup size of a stage on a device with subgroups of up to `lanes`, 0 lanes = none
+/// (`None`). Mesh and task stages keep 64 lanes: RADV compiles mesh shaders as wave64 anyway
 /// (vkback-descriptors-and-hangs.md, `api_subgroup_size 64`), and the choice below was only
-/// measured for compute. Graphics stages ask for none (as before).
-fn stage_size(st: vk::ShaderStageFlags, waves: Option<crate::shader::Waves>) -> Option<u32> {
+/// measured for compute. Graphics stages ask for none (as before). With 32 lanes the translator
+/// wrote the console's 64-lane programs for 32 (victory-shader `host_max_wave`, shaders-dxil-spirv.md).
+fn stage_size(st: vk::ShaderStageFlags, waves: Option<crate::shader::Waves>, lanes: u32) -> Option<u32> {
     // AGENTS.md rule 29: a compute stage runs at the wave size the console ran it ([`console_size`]),
     // never forced against a declaration. The A/B switch VKB_WAVES (64, vkd3d, driver) and its bisect
     // list VKB_WAVES_ONLY were removed in the instance-node merge (2026-11-29, rule 28): their removal
     // condition was met (the prison interior is lit at console sizes with the structure builder on).
     match st {
-        vk::ShaderStageFlags::MESH_EXT | vk::ShaderStageFlags::TASK_EXT => Some(64),
+        vk::ShaderStageFlags::MESH_EXT | vk::ShaderStageFlags::TASK_EXT => (lanes >= 64).then_some(64),
         vk::ShaderStageFlags::COMPUTE => match waves {
             Some(w) => {
                 let n = console_size(w);
                 if n == 32 {
                     WAVE32_STAGES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 }
-                Some(n)
+                Some(n.min(lanes))
             }
             // (counted, reported with the pipeline counts: a cache made before the wave sizes were kept)
             None => {
                 WAVES_UNKNOWN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                Some(64)
+                Some(64.min(lanes))
             }
         },
         _ => None,
@@ -204,7 +208,8 @@ pub fn make_with(dev: &ash::Device, cache: vk::PipelineCache, job: &Job, extra: 
                 }
             }
         }
-        let mut sizes: Vec<vk::PipelineShaderStageRequiredSubgroupSizeCreateInfo> = job.stages.iter().map(|(st, _c, w)| vk::PipelineShaderStageRequiredSubgroupSizeCreateInfo::default().required_subgroup_size(stage_size(*st, *w).unwrap_or(0))).collect();
+        let lanes = LANES.load(std::sync::atomic::Ordering::Relaxed);
+        let mut sizes: Vec<vk::PipelineShaderStageRequiredSubgroupSizeCreateInfo> = job.stages.iter().map(|(st, _c, w)| vk::PipelineShaderStageRequiredSubgroupSizeCreateInfo::default().required_subgroup_size(stage_size(*st, *w, lanes).unwrap_or(0))).collect();
         let mut sci = vec![];
         for (((st, _, _), m), sz) in job.stages.iter().zip(&modules).zip(sizes.iter_mut()) {
             let mut ci = vk::PipelineShaderStageCreateInfo::default().stage(*st).module(*m).name(c"main");
@@ -674,8 +679,23 @@ mod depth_clip_tests {
 
 #[cfg(test)]
 mod wave_tests {
-    use super::{console_size, subgroup_size};
+    use super::{console_size, stage_size, subgroup_size};
     use crate::shader::Waves;
+    use ash::vk::ShaderStageFlags as S;
+
+    /// A device of 32 lanes is asked for no more.
+    #[test]
+    fn no_more_lanes_than_the_device_has() {
+        let (none, w32) = (w([0, 0, 0], [0, 0]), w([32, 0, 0], [0, 0]));
+        for (lanes, mesh, console64) in [(64, Some(64), Some(64)), (32, None, Some(32))] {
+            assert_eq!(stage_size(S::MESH_EXT, None, lanes), mesh);
+            assert_eq!(stage_size(S::TASK_EXT, Some(none), lanes), mesh);
+            assert_eq!(stage_size(S::COMPUTE, Some(none), lanes), console64);
+            assert_eq!(stage_size(S::COMPUTE, None, lanes), console64);
+            assert_eq!(stage_size(S::COMPUTE, Some(w32), lanes), Some(32));
+            assert_eq!(stage_size(S::FRAGMENT, Some(w32), lanes), None);
+        }
+    }
 
     fn w(wave: [u32; 3], hwave: [u32; 2]) -> Waves {
         Waves { min: wave[0], max: wave[1], preferred: wave[2], heuristic_min: hwave[0], heuristic_max: hwave[1] }

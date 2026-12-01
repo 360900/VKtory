@@ -1,6 +1,9 @@
 //! translate-dir IN_DIR OUT_DIR: every `<stage>-<hash>.bin` console container in IN_DIR is translated with
 //! victory-shader; OUT/<STAGE>/<hash>.dxil + .meta.json (same schema as tools/extract_corpus.py) on success,
-//! OUT/failures.tsv (hash, stage, error) otherwise. Settings as the host sets them on an RX 9070 XT.
+//! OUT/failures.tsv (hash, stage, error) otherwise.
+//!
+//! `--host LANES,RDNA` anywhere: vkback's device, its widest subgroup and 1 for AMD hardware (vkback
+//! `shader::Host`). Without it RADV on RDNA (victory-shader `VKBACK_HOST`).
 //!
 //! translate-dir --fingerprint: victory-shader's `emit::translation_fingerprint()` in hex, with this
 //! tool's settings and the environment's switches applied: everything a translation made by this
@@ -56,7 +59,13 @@ fn cs_threads(container: &[u8]) -> Option<[u32; 3]> {
 }
 
 fn main() {
-    let mut a = std::env::args().skip(1);
+    let mut a: Vec<String> = std::env::args().skip(1).collect();
+    let (mut lanes, mut rdna) = emit::VKBACK_HOST;
+    if let Some(i) = a.iter().position(|x| x == "--host") {
+        let v: Vec<u32> = a.drain(i..i + 2).nth(1).unwrap().split(',').map(|n| n.parse().unwrap()).collect();
+        (lanes, rdna) = (v[0], v[1] != 0);
+    }
+    let mut a = a.into_iter();
     let first = a.next().unwrap();
     if first == "--spilled" {
         // translate-dir --spilled IN_DIR: hashes of the compute containers whose programs read a spilled
@@ -75,7 +84,7 @@ fn main() {
         return;
     }
     // vkback's host settings (one definition, shared with the PE side's translation).
-    emit::set_vkback_host();
+    emit::set_vkback_host(lanes, rdna);
     // Pixel programs whose DB_SHADER_CONTROL has DEPTH_BEFORE_SHADER get the early depth-stencil
     // test, as the console runs them (victory-shader `early_depth`, port of trustno1 41b4a056). Was
     // VKB_EARLY_DEPTH=1; on for good since the user's validate1 (2026-11-28: prison hair seam gone).

@@ -106,11 +106,16 @@ extern "C" fn close_fd(args: *mut c_void) -> i32 {
     0
 }
 
+fn host(m: &Memory) -> Result<vkback::shader::Host, String> {
+    vkback::shader::Host::of(m.instance(), m.physical_device())
+}
+
 extern "C" fn init(args: *mut c_void) -> i32 {
     let c = unsafe { &mut *(args as *mut Call) };
     let _g = INIT.lock().unwrap_or_else(|p| p.into_inner());
     if let Some(m) = MEM.get() {
         c.o[0] = m.device_bias();
+        if let Ok(h) = host(m) { (c.o[2], c.o[3]) = (h.lanes as u64, h.rdna as u64); }
         c.ret = 0;
         return 0;
     }
@@ -129,6 +134,10 @@ extern "C" fn init(args: *mut c_void) -> i32 {
     let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| Memory::new(cfg)));
     c.ret = match r {
         Ok(Ok(m)) => {
+            match host(&m) {
+                Ok(h) => (c.o[2], c.o[3]) = (h.lanes as u64, h.rdna as u64),
+                Err(e) => { c.ret = fail(Error::Setup(e)); return 0; }
+            }
             unsafe {
                 let d = m.device();
                 let pool = d.create_command_pool(&vk::CommandPoolCreateInfo::default()
@@ -385,7 +394,7 @@ fn renderer(rx: std::sync::mpsc::Receiver<Vec<u8>>) {
     // The cache is kept per translator build and per value of every switch the translator reads
     // (translate-dir --fingerprint): `shader::cache_folder`, which `vk-store warm` uses too. No
     // key, no start: any fallback name would share one database between translators.
-    let (folder, build) = match vkback::shader::cache_folder(&translate_dir, &probe) {
+    let (host, (folder, build)) = match host(&m).and_then(|h| Ok((h, vkback::shader::cache_folder(&translate_dir, &probe, h)?))) {
         Ok(k) => k,
         Err(e) => {
             log_line(&format!("vkback live: renderer did not start: no shader cache key: {e}"));
@@ -395,10 +404,10 @@ fn renderer(rx: std::sync::mpsc::Receiver<Vec<u8>>) {
         }
     };
     let db = vkback::shaderdb::tr_path(&db_base, &folder);
-    log_line(&format!("vkback live: translator {} (build {build}), shader cache {folder}: {}", translate_dir.display(), db.display()));
+    log_line(&format!("vkback live: translator {} (build {build}, host {host:?}), shader cache {folder}: {}", translate_dir.display(), db.display()));
     // Opens no file here: the databases are read on the translation threads and written on the
     // writer thread this starts (vkback shaderdb.rs names the thread of every access).
-    let tools = vkback::shader::Tools::live(store.as_deref().map(vkback::shaderstore::source_path), db, translate_dir, probe);
+    let tools = vkback::shader::Tools::live(store.as_deref().map(vkback::shaderstore::source_path), db, translate_dir, probe, host);
     // Fail closed: a run without one of the tools gives a wrong picture that looks like a renderer
     // bug (rect-gs: the half-square grid, plan item 5), so the renderer refuses to start, loudly
     // in vk.log and on stderr (the run's log.txt), instead of a run that wastes its GPU minutes.

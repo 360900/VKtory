@@ -128,6 +128,7 @@ pub struct ToolSet {
     pub scratch: PathBuf,
     pub translate_dir: PathBuf,
     pub probe: PathBuf,
+    pub host: Host,
     pub mem: Arc<Mem>,
     /// Live: the thread that writes. `None`: written by the caller (tools, the replayer).
     pub writer: Option<Arc<shaderdb::Writer>>,
@@ -162,19 +163,19 @@ fn looks_whole(len: u64) -> Result<(), String> {
 
 impl Tools {
     /// For a tool or the replayer: reads and writes on the caller's threads.
-    pub fn offline(containers: Containers, db: PathBuf, translate_dir: PathBuf, probe: PathBuf) -> Tools {
+    pub fn offline(containers: Containers, db: PathBuf, translate_dir: PathBuf, probe: PathBuf, host: Host) -> Tools {
         let scratch = db.with_file_name("tmp");
-        Tools(Arc::new(ToolSet { containers, db, scratch, translate_dir, probe, mem: Arc::default(), writer: None }))
+        Tools(Arc::new(ToolSet { containers, db, scratch, translate_dir, probe, host, mem: Arc::default(), writer: None }))
     }
 
     /// For the live renderer: containers from the store's database `source` (`None`: no store)
     /// and memory, writes through a writer thread started here.
-    pub fn live(source: Option<PathBuf>, db: PathBuf, translate_dir: PathBuf, probe: PathBuf) -> Tools {
+    pub fn live(source: Option<PathBuf>, db: PathBuf, translate_dir: PathBuf, probe: PathBuf, host: Host) -> Tools {
         let mem: Arc<Mem> = Arc::default();
         let m2 = mem.clone();
         let writer = shaderdb::Writer::start(Some(db.clone()), source.clone(), WRITER_LIMIT, Box::new(move |w| m2.written(w)));
         let scratch = db.with_file_name("tmp");
-        Tools(Arc::new(ToolSet { containers: Containers::Store(source), db, scratch, translate_dir, probe, mem, writer: Some(writer) }))
+        Tools(Arc::new(ToolSet { containers: Containers::Store(source), db, scratch, translate_dir, probe, host, mem, writer: Some(writer) }))
     }
 
     /// The tool binaries a live run cannot do without, each with why: `translate-dir` and
@@ -460,7 +461,7 @@ impl Tools {
                 stage_of.insert(hash, stage);
             }
         }
-        let _ = Command::new(&self.translate_dir).arg(&tin).arg(&tout).output();
+        let _ = Command::new(&self.translate_dir).arg(&tin).arg(&tout).args(self.host.args()).output();
         // (dir, hash) of every translated shader
         let mut found = vec![];
         for d in std::fs::read_dir(&tout).into_iter().flatten().flatten() {
@@ -527,7 +528,7 @@ impl Tools {
         std::fs::create_dir_all(&tmp_in).map_err(|e| e.to_string())?;
         let name = format!("{stage}-{hash}.bin");
         std::fs::write(tmp_in.join(&name), container).map_err(|e| format!("{}: {e}", tmp_in.display()))?;
-        let o = Command::new(&self.translate_dir).arg(&tmp_in).arg(&tmp_out).output().map_err(|e| e.to_string())?;
+        let o = Command::new(&self.translate_dir).arg(&tmp_in).arg(&tmp_out).args(self.host.args()).output().map_err(|e| e.to_string())?;
         if !o.status.success() {
             return Err(format!("translate-dir: {}", String::from_utf8_lossy(&o.stderr)));
         }
@@ -555,7 +556,7 @@ impl Tools {
         let root_arg = roots.iter().map(|(c, s)| format!("{c}:{s}")).collect::<Vec<_>>().join(",");
         let dxil = dir.join(format!("{hash}.dxil"));
         let mut cmd = Command::new(&self.probe);
-        cmd.arg(&dxil).arg(spv).arg("--push-base").arg(base.to_string()).arg("--user-dwords").arg(dwords.to_string());
+        cmd.arg(&dxil).arg(spv).arg("--push-base").arg(base.to_string()).arg("--user-dwords").arg(dwords.to_string()).args(self.host.probe_args());
         if !root_arg.is_empty() {
             cmd.arg("--root").arg(&root_arg);
         }
@@ -691,7 +692,7 @@ impl Tools {
             return Err(format!("rect-gs: {}", String::from_utf8_lossy(&o.stderr).trim()));
         }
         let spv = dir.join("gs.spv");
-        let o = Command::new(&self.probe).arg(&gs_dxil).arg(&spv).arg("--push-base").arg("0").arg("--user-dwords").arg("0").output().map_err(|e| e.to_string())?;
+        let o = Command::new(&self.probe).arg(&gs_dxil).arg(&spv).arg("--push-base").arg("0").arg("--user-dwords").arg("0").args(self.host.probe_args()).output().map_err(|e| e.to_string())?;
         let said = String::from_utf8_lossy(&o.stdout);
         if !said.contains("\"status\":\"ok\"") {
             return Err(format!("dxil-spirv (rect gs): {said}"));

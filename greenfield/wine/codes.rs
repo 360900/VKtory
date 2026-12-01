@@ -19,7 +19,8 @@ pub const OP_MAP_FD: u32 = 2;
 /// a0 = fd.
 pub const OP_CLOSE_FD: u32 = 3;
 /// a1 = vram_limit (0 = none), a2 = chunk_size (0 = default). o0 = device bias (0 until the first window
-/// is made), o1 = 1 if capture/replay. (a0 bit 0 and a3 chose the sparse mode and its bias until flatimpl.)
+/// is made), o1 = 1 if capture/replay, o2 = the device's widest subgroup and o3 = 1 on AMD hardware (vkback
+/// `shader::Host`; 0 from umem-unix). (a0 bit 0 and a3 chose the sparse mode and its bias until flatimpl.)
 pub const OP_INIT: u32 = 4;
 /// a0 = kind (0 Vram, 1 GttCached, 2 GttWriteCombined), a1 = addr, a2 = len, a3 = prot (0 none, 1 r, 2 rw).
 /// o0 = block id, o1 = kind placed, o2 = device address, o3 = VkBuffer, o4 = VkDeviceMemory, o5 = buffer offset.

@@ -175,7 +175,8 @@ fn main() -> Result<()> {
             warm,
         } => {
             // As vkback's host (the run's PE side translates with these too).
-            victory_shader::emit::set_vkback_host();
+            let (lanes, rdna) = victory_shader::emit::VKBACK_HOST;
+            victory_shader::emit::set_vkback_host(lanes, rdna);
             if let Some(file) = warm {
                 return translate::warm(paths, &file, jobs);
             }

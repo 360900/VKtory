@@ -5,6 +5,8 @@ use std::path::PathBuf;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::Arc;
 
+pub(super) const HOST: Host = Host { lanes: 64, rdna: true, min_lanes: 32, denorm: [true; 2] };
+
 /// A folder of its own under the system's temporary folder.
 pub(super) fn scratch(name: &str) -> PathBuf {
     let d = std::env::temp_dir().join(format!("vkback-shader-test-{}-{name}", std::process::id()));
@@ -40,20 +42,24 @@ fn the_cache_folder_follows_the_translators_fingerprint() {
     let d = scratch("folder");
     // Says what the file beside it holds: the tool's bytes stay the same while its answer changes,
     // as translate-dir's does when a switch is set in the environment.
-    let tool = script(&d, "translate-dir", "[ \"$1\" = --fingerprint ] || exit 2\ncat \"$0.says\"");
+    let tool = script(&d, "translate-dir", "[ \"$1\" = --fingerprint ] || exit 2\n[ \"$2\" = --host ] || exit 2\ncat \"$0.says\"\necho \"$3\" | tr -d ,");
     let probe = script(&d, "dxil-probe", "exit 0");
     let says = d.join("translate-dir.says");
     std::fs::write(&says, "00aa").unwrap();
-    let (a, build) = settled(|| cache_folder(&tool, &probe)).unwrap();
+    let (a, build) = settled(|| cache_folder(&tool, &probe, HOST)).unwrap();
     assert!(a.starts_with("tr-") && a.len() == 3 + 16, "{a}");
     assert_eq!(Some(build), tools_fingerprint(&tool, &probe));
-    assert_eq!(settled(|| cache_folder(&tool, &probe)).unwrap().0, a, "one answer, one name");
+    assert_eq!(settled(|| cache_folder(&tool, &probe, HOST)).unwrap().0, a, "one answer, one name");
     std::fs::write(&says, "00ab").unwrap();
-    let (b, _) = settled(|| cache_folder(&tool, &probe)).unwrap();
+    let (b, _) = settled(|| cache_folder(&tool, &probe, HOST)).unwrap();
     assert_ne!(a, b, "another fingerprint, the same name");
+    // The translator is told the device, and writes other shaders for another one.
+    assert_ne!(settled(|| cache_folder(&tool, &probe, Host { lanes: 32, rdna: false, ..HOST })).unwrap().0, b);
+    // So is dxil-probe.
+    assert_ne!(settled(|| cache_folder(&tool, &probe, Host { denorm: [true, false], ..HOST })).unwrap().0, b);
     // Another build of a tool with the same answer: another name too.
     let probe2 = script(&d, "dxil-probe-2", "exit 0 # rebuilt");
-    assert_ne!(settled(|| cache_folder(&tool, &probe2)).unwrap().0, b);
+    assert_ne!(settled(|| cache_folder(&tool, &probe2, HOST)).unwrap().0, b);
     // And so another database file (audit A24: the fingerprint keys everything).
     assert_ne!(shaderdb::tr_path(&d, &a), shaderdb::tr_path(&d, &b));
     let _ = std::fs::remove_dir_all(&d);
@@ -81,13 +87,13 @@ fn offline(name: &str) -> (PathBuf, Tools) {
     let (d, translate_dir, probe) = fake_tools(name);
     std::fs::create_dir_all(d.join("containers")).unwrap();
     std::fs::write(d.join("containers").join(format!("vertex-{HASH}.bin")), b"container").unwrap();
-    let tools = Tools::offline(Containers::Dir(d.join("containers")), d.join("db").join("tr-test.sqlite"), translate_dir, probe);
+    let tools = Tools::offline(Containers::Dir(d.join("containers")), d.join("db").join("tr-test.sqlite"), translate_dir, probe, HOST);
     (d, tools)
 }
 
 /// The same files and database as `t`, nothing in memory: what another run starts with.
 fn again(t: &Tools) -> Tools {
-    Tools::offline(t.containers.clone(), t.db.clone(), t.translate_dir.clone(), t.probe.clone())
+    Tools::offline(t.containers.clone(), t.db.clone(), t.translate_dir.clone(), t.probe.clone(), t.host)
 }
 
 fn files(dir: &Path) -> Vec<String> {
@@ -215,7 +221,7 @@ fn a_live_run_keeps_in_memory_what_is_not_written_yet() {
     let (d, translate_dir, probe) = fake_tools("live");
     let source = d.join("store").join(shaderdb::SOURCE_FILE);
     let db = d.join("store").join("db").join("tr-test.sqlite");
-    let tools = Tools::live(Some(source.clone()), db.clone(), translate_dir.clone(), probe.clone());
+    let tools = Tools::live(Some(source.clone()), db.clone(), translate_dir.clone(), probe.clone(), HOST);
     assert!(!tools.container_written("vertex", HASH), "not known before the title creates it");
     // The container thread's part (`shaderstore::write_created`).
     crate::shaderstore::write_created(&tools, true, vec![("vertex".into(), b"container".to_vec())], Some(([7; 16], b"state".to_vec())));
@@ -243,7 +249,7 @@ fn a_live_run_keeps_in_memory_what_is_not_written_yet() {
     assert_eq!(writer.pushed.load(Relaxed), pushed);
     // The next run's start read: everything from the databases, no tool run.
     let before = runs(&d);
-    let next = Tools::live(Some(source.clone()), db, translate_dir, probe);
+    let next = Tools::live(Some(source.clone()), db, translate_dir, probe, HOST);
     // A recorded pipeline (a compute one: no state) comes back with its warm-up key.
     let e = crate::shaderstore::Entry { shaders: vec![("vertex".into(), hash.clone())], state: None };
     tools.store(Write::Pipeline { key: e.key(), line: e.line() }).unwrap();
@@ -267,7 +273,7 @@ fn a_live_run_keeps_in_memory_what_is_not_written_yet() {
 #[test]
 fn a_run_without_a_store_translates_from_memory() {
     let (d, translate_dir, probe) = fake_tools("nostore");
-    let tools = Tools::live(None, d.join("run").join("tr-test.sqlite"), translate_dir, probe);
+    let tools = Tools::live(None, d.join("run").join("tr-test.sqlite"), translate_dir, probe, HOST);
     crate::shaderstore::write_created(&tools, false, vec![("vertex".into(), b"container".to_vec())], None);
     let hash = crate::shaderstore::hex(&crate::shaderstore::hash16(b"container"));
     assert_eq!(settled(|| tools.obtain("vertex", &hash)).unwrap().user_dwords, 16);
@@ -309,13 +315,13 @@ fn no_fingerprint_no_cache_folder() {
     let probe = script(&d, "dxil-probe", "exit 0");
     // A translate-dir from before --fingerprint takes it for a folder and fails.
     let old = script(&d, "old", "echo 'thread main panicked' >&2\nexit 101");
-    assert!(settled(|| cache_folder(&old, &probe)).unwrap_err().contains("--fingerprint"));
+    assert!(settled(|| cache_folder(&old, &probe, HOST)).unwrap_err().contains("--fingerprint"));
     let silent = script(&d, "silent", "exit 0");
-    assert!(settled(|| cache_folder(&silent, &probe)).is_err());
+    assert!(settled(|| cache_folder(&silent, &probe, HOST)).is_err());
     let words = script(&d, "words", "echo translated 0, failed 0");
-    assert!(settled(|| cache_folder(&words, &probe)).is_err());
-    assert!(cache_folder(&d.join("missing"), &probe).is_err());
+    assert!(settled(|| cache_folder(&words, &probe, HOST)).is_err());
+    assert!(cache_folder(&d.join("missing"), &probe, HOST).is_err());
     let ok = script(&d, "ok", "echo 1f");
-    assert!(cache_folder(&ok, &d.join("missing")).is_err());
+    assert!(cache_folder(&ok, &d.join("missing"), HOST).is_err());
     let _ = std::fs::remove_dir_all(&d);
 }
