@@ -243,6 +243,11 @@ impl Arg for Bytes {
 
 static SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
+/// The next event number: every event written so far is below it (title frees in stream order).
+pub(crate) fn position() -> u64 {
+    SEQUENCE.load(std::sync::atomic::Ordering::Acquire)
+}
+
 
 
 

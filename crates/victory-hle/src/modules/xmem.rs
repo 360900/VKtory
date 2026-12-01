@@ -100,6 +100,10 @@ pub extern "system" fn XMemVirtualAlloc(
     flags: u64,
     protect: u32,
 ) -> *mut c_void {
+    // A range the title names may have a free pending in stream order (freeorder.rs): it goes first.
+    if !base.is_null() {
+        super::freeorder::acquire(base as usize, size);
+    }
     let (lowest, highest) = address_range(flags);
     let mut requirements = MEM_ADDRESS_REQUIREMENTS {
         LowestStartingAddress: lowest as *mut c_void,
@@ -227,32 +231,6 @@ pub extern "system" fn XMemVirtualAlloc(
         super::viewspace::reserved(at as usize, size, asked);
     }
     at
-}
-
-/// `VICTORY_INPLACE_COMMIT=1`, under Wine: a reservation of the title's
-/// (not of 64 KiB pages) is committed whole and read-write at once, and a
-/// decommit of the title's inside it zeroes the pages instead
-/// ([`title_virtual_free`]). The host's import of memory into the card
-/// (`victory_gpu::inplace`, `VICTORY_INPLACE`) takes only memory that is
-/// one read-write host mapping and stays so: title memory outside buffers
-/// that reaches across what the title committed piecewise (1.4 GB of 3.6 GB
-/// in run live-avatar3) then can be in place too, and a decommit never
-/// changes a page under a heap. Under Wine a commit costs nothing until the
-/// page is touched; what the title commits later is committed already and
-/// reads zeros, as it would. Off by default.
-///
-/// shortcut: the title's later commits with a protection other than
-/// read-write still change it (and split the host mapping: such memory is
-/// not put in place).
-fn commit_whole() -> bool {
-    static ON: LazyLock<bool> = LazyLock::new(|| on_wine() && (super::umem::enabled() || std::env::var("VICTORY_INPLACE_COMMIT").is_ok_and(|v| v.trim() == "1")));
-    *ON
-}
-
-/// The reservations [`commit_whole`] committed: base, bytes.
-fn committed_whole() -> MutexGuard<'static, BTreeMap<usize, usize>> {
-    static WHOLE: Mutex<BTreeMap<usize, usize>> = Mutex::new(BTreeMap::new());
-    WHOLE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// What the title asks its memory to be (the console's protection, with the
@@ -727,7 +705,9 @@ impl Drop for Section {
         // No page is the title's or in a view of its any more: the pool's
         // pages go (and the window's views of them).
         if let Some(pool) = self.pool {
-            super::umem::pool_free(pool, self.pages * PAGE);
+            // In stream order (freeorder.rs): the pool offsets are no title address, nothing acquires them.
+            let bytes = self.pages * PAGE;
+            super::freeorder::release(super::freeorder::Kind::PoolFree, 0, 0, move || super::umem::pool_free(pool, bytes));
         }
         use windows_sys::Win32::System::Memory::UnmapViewOfFile;
         if let Some(&base) = self.window.get()
@@ -1534,6 +1514,8 @@ pub extern "system" fn XMemMapPhysicalPages(
     {
         arrange(base, pages);
     }
+    let wanted: Vec<(usize, usize)> = (0..n).map(|i| (base + i * PAGE, pages.as_ref().map_or(0, |p| p[i]))).collect();
+    settle_remap(&wanted);
     let mut costed = Costed::begin(Some(n));
     let _called = victory_gpu::timeline::span("the title's XMemMapPhysicalPages");
     let _busy = Busy::begin();
@@ -1785,6 +1767,7 @@ pub fn map_aliases(ranges: &[(u64, u64, u64)]) -> bool {
 /// Maps (page number not 0) or unmaps each address; false if a page is not
 /// the title's or the host refuses one.
 fn scatter(wanted: &[(usize, usize)]) -> bool {
+    settle_remap(wanted);
     let mut ok = true;
     let mut at = 0;
     while at < wanted.len() {
@@ -1827,6 +1810,26 @@ fn scatter(wanted: &[(usize, usize)]) -> bool {
 
 /// Pages changed under the locks at once.
 const GROUP: usize = 64;
+
+/// A title remap of physical pages, (address, page; 0 unmaps) pairs: when it takes a view away (not
+/// the page already there), the call waits until the GPU work submitted before it is recorded
+/// (freeorder.rs `settle`). Its map comes at the same address in the same call, so its unmap cannot be
+/// held apart. Without the locks: vkback's watermark may wait for the remapper (`map_alias`).
+fn settle_remap(wanted: &[(usize, usize)]) {
+    let Some(&(first, _)) = wanted.first() else { return };
+    let changes = {
+        let physical = physical();
+        let table = page_table();
+        wanted.iter().any(|&(to, page)| {
+            physical.views.range(..=to).next_back().is_some_and(|(b, v)| to < b + v.0)
+                && (page == 0 || table.pages.get(&page).is_none_or(|slice| !physical.shows(to, slice)))
+        })
+    };
+    if changes {
+        let last = wanted.iter().map(|w| w.0).max().unwrap_or(first);
+        super::freeorder::settle(first, last + PAGE - first);
+    }
+}
 
 /// How many threads map a group of pages side by side (`VICTORY_MAP_THREADS`;
 /// 8 unless set; 1: the caller alone, a page after the other; `auto`: 1 while
@@ -2457,44 +2460,9 @@ pub extern "system" fn XMemTransferMemory(kind: u32, size: usize) -> BOOL {
     moved.into()
 }
 
-/// The title's own `VirtualFree`. What the GPU side noted of the memory goes
-/// first: the address may be other memory's the moment it is free.
-extern "system" fn title_virtual_free(address: *mut c_void, size: usize, kind: u32) -> BOOL {
-    const MEM_COALESCE_PLACEHOLDERS: u32 = 1;
-    // Splitting and joining placeholders changes nothing they show.
-    const MEM_DECOMMIT: u32 = 0x4000;
-    // In a reservation committed whole: a decommit zeroes the pages, as
-    // committing them again would show them; a release forgets it.
-    if commit_whole() && kind & (MEM_DECOMMIT | MEM_RELEASE) != 0 {
-        let at = address as usize;
-        let mut whole = committed_whole();
-        let found = whole.range(..=at).next_back().map(|(&base, &bytes)| (base, bytes)).filter(|&(base, bytes)| at < base + bytes);
-        if let Some((base, bytes)) = found {
-            if kind & MEM_RELEASE != 0 {
-                whole.remove(&base);
-                super::umem::free_range(base, 0, true);
-            } else {
-                let end = if size == 0 { base + bytes } else { at.saturating_add(size).min(base + bytes) };
-                drop(whole);
-                // SAFETY: committed read-write memory of the title's, which
-                // it gives up.
-                unsafe { std::ptr::write_bytes(at as *mut u8, 0, end - at) };
-                return 1;
-            }
-        }
-    }
-    if kind & (MEM_PRESERVE_PLACEHOLDER | MEM_COALESCE_PLACEHOLDERS) == 0 {
-        if kind & MEM_RELEASE != 0 {
-            // A reservation umem backs from its commit at once (`XMemVirtualAlloc` with
-            // MEM_COMMIT, e.g. `XMemAllocDefault`'s GPU memory types) gives its buffer object back;
-            // nothing for other addresses (`free_range` looks up blocks by their start).
-            super::umem::free_range(address as usize, 0, true);
-        }
-        victory_gpu::title_memory_freed(address as usize, size);
-    }
-    // SAFETY: the title's own arguments.
-    unsafe { VirtualFree(address, size, kind) }
-}
+/// The title's `VirtualFree` and the reservations committed whole.
+mod free;
+use free::{commit_whole, committed_whole, title_virtual_free};
 
 pub(crate) fn module() -> HleModule {
     HleModule {

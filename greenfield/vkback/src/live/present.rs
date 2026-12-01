@@ -56,6 +56,8 @@ impl Live {
                 (self.log)(&format!("  umem so far: {} mappings entered, {} runs of earlier mappings rewritten (span_of upkeep), {} sparse bind flushes ({} binds queued, {} sent after merging); lookups answered 'not mapped' for a mapping caught in a change {}; unviews left bound (UMEM_LAZY_UNBIND) {}, replaced by a bind {}, unbound later {}; stray-write detector checks {} (failed {}), changed while shown elsewhere {}, changed while shown nowhere {}; bind log lines dropped {}", u.maps_entered, u.run_updates, u.bind_flushes, u.binds_queued, u.binds_sent, u.lookup_busy, u.unbinds_left, u.unbinds_saved, u.unbinds_late, u.stale_checks, u.stale_checks_failed, u.stale_changed_viewed, u.stale_strays, umem::bindlog_dropped()));
             }
             (self.log)(&format!("  {}", crate::maporder::report()));
+            let frees = self.frees_report();
+            (self.log)(&format!("  {frees}"));
             if self.dedupe_check[0] > 0 {
                 (self.log)(&format!("  dedupe check so far: {} reads left out by the PE side, {} would have changed the slot, {} would have touched a depth twin", self.dedupe_check[0], self.dedupe_check[1], self.dedupe_check[2]));
             }
@@ -64,14 +66,13 @@ impl Live {
                 (self.log)(&format!("  sync so far: {} ops, {} epochs ({} by descriptor conflicts, {} prologues skipped), {} barriers ({} title, {} attachment), {} indirect clamps in {} prologues ({} checked in line), {} submits; {}", ss.ops, ss.epochs, ss.conflict_epochs, ss.skipped_prologues, ss.barriers, ss.title_barriers, ss.attachment_barriers, ss.clamps, ss.clamp_prologues, ss.clamp_verifies, self.be.submits, self.be.vk.report()));
             }
             (self.log)(&format!(
-                "  view table: entries {} shapes {}; events applied {} unparsed {}; textures filled by the GPU {}; submissions held behind waits {}, waits passed unmet at a present {}, wait values unreadable {}, small reads from umem's backing (GPU-only views) {}",
+                "  view table: entries {} shapes {}; events applied {} unparsed {}; textures filled by the GPU {}; {}, wait values unreadable {}, small reads from umem's backing (GPU-only views) {}",
                 self.table.entries.len(),
                 self.table.shapes.len(),
                 self.table_events[0],
                 self.table_events[1],
                 self.be.gpu_filled,
-                self.wait_stats.0,
-                self.wait_stats.1,
+                self.held_stats.report(),
                 self.value_unreadable.get(),
                 crate::selfread::backing_reads()
             ));

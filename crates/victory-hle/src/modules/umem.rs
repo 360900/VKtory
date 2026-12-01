@@ -45,6 +45,7 @@ use std::sync::{Mutex, MutexGuard, OnceLock};
 mod codes {
     include!("../../../../greenfield/wine/codes.rs");
 }
+pub(crate) use codes::FREES_LOUD_AFTER_MS;
 use codes::{
     Call, OP_BUDGET, OP_COMMIT_ATTR, OP_CPU_READ_SLOW, OP_DECOMMIT, OP_INIT, OP_LAST_ERROR, OP_POOL_CREATE, OP_POOL_KIND,
     OP_POOL_RELEASE, OP_POOL_VIEW, OP_STATS, OP_UNVIEW,
@@ -229,7 +230,7 @@ fn summary() {
         let kinds = ["vram", "gtt", "gtt-wc"];
         let per: Vec<String> = (0..3).map(|k| format!("{} {} blocks {} MB", kinds[k], BLOCKS[k].load(Ordering::Relaxed), BYTES[k].load(Ordering::Relaxed) / MIB)).collect();
         tracing::info!(
-            "umem: {} | spills {} chunks {} (freed {}) | not taken {} ({} MB) partial decommits {} | errors {}",
+            "umem: {} | spills {} chunks {} (freed {}) | not taken {} ({} MB) partial decommits {} | errors {} | {}",
             per.join(", "),
             s.o[0],
             s.o[1],
@@ -238,6 +239,7 @@ fn summary() {
             SKIPPED_BYTES.load(Ordering::Relaxed) / MIB,
             PARTIAL.load(Ordering::Relaxed),
             ERRORS.load(Ordering::Relaxed),
+            super::freeorder::report(),
         );
         if let Some(l) = super::memoutside::line() {
             tracing::info!("{l}");
@@ -332,6 +334,12 @@ pub(crate) fn remap_failed(at: usize, len: usize) {
     super::memoutside::remap_failed(len);
     let Some(Some(c)) = CLIENT.get() else { return };
     call(c, OP_UNVIEW, &[at as u64, len as u64, 1]);
+}
+
+/// The length of the block umem committed for the title at exactly `at` (`commit_range`): what a release
+/// there gives back ([`free_range`] looks blocks up by their start).
+pub(crate) fn block_len(at: usize) -> Option<usize> {
+    mine().get(&at).map(|b| b.len)
 }
 
 /// Whether `at` lies in a block umem committed for the title (`commit_range`): the GPU sees it.

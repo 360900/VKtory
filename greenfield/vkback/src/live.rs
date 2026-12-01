@@ -31,6 +31,7 @@ mod liststage;
 mod slots;
 mod storestart;
 mod present;
+mod frees;
 pub use liststage::{Decoded, Decoder};
 use liststage::Item;
 
@@ -96,47 +97,9 @@ struct Rec {
     targets: Vec<(u64, [u8; TargetRecord::SIZE])>,
 }
 
-/// A list's wait for a memory value (`WaitValue`, `WaitValue64`), as victory-gpu's `ValueWait`.
-#[derive(Clone, Copy, Debug)]
-struct ValueWait {
-    address: u64,
-    op: u32,
-    value: u64,
-    wide: bool,
-}
-
-impl ValueWait {
-    /// victory-gpu `ValueWait::holds_for`: comparison codes 1 never .. 7 greater-or-equal, any
-    /// other code counts as met.
-    fn holds_for(&self, v: u64) -> bool {
-        let (v, r) = if self.wide { (v, self.value) } else { (v & 0xFFFF_FFFF, self.value & 0xFFFF_FFFF) };
-        match self.op {
-            1 => false,
-            2 => v < r,
-            3 => v == r,
-            4 => v <= r,
-            5 => v > r,
-            6 => v != r,
-            7 => v >= r,
-            _ => true,
-        }
-    }
-}
-
-/// What a queue holds behind a wait not yet met (victory-gpu `queue::Held`): parts of lists cut at
-/// their value waits, signals and fence waits, in the order the queue was given them.
-enum Held {
-    Part { list: u64, src: std::sync::Arc<Vec<Rec>>, cut: Cut, gate: Vec<ValueWait> },
-    Signal { fence: u64, value: u64 },
-    Wait { fence: u64, value: u64 },
-    /// A page-mapping copy (`CopyPageMappingsBatchX`) by its event number: a queue operation on the
-    /// console, applied once the queue gets there (maporder.rs).
-    /// `released`: handed to the submission thread to release (when, and the renderer's own time
-    /// for it); from then on the queue waits until the remapper is done.
-    Remap { seq: u64, released: Option<std::time::Instant> },
-}
-
+mod held;
 mod listcut;
+use held::{label_writes_of, Held, ValueWait};
 use listcut::{cut_parts, Cut};
 
 pub use crate::selfread::{peek_small, read_self};
@@ -219,8 +182,8 @@ pub struct Live {
     fence_values: HashMap<u64, u64>,
     /// Bottom-of-pipe value writes submitted and not yet completed: address -> (value, serial).
     label_writes: HashMap<u64, (u64, u64)>,
-    /// Holds made, waits passed unmet at a present.
-    pub wait_stats: (u64, u64),
+    /// Holds made, what presents left held, what the safety net ran (held.rs).
+    held_stats: held::HeldStats,
     /// While `<VKB_LIVE_SHOT>.trace` exists: every list call of the next frame goes to `<shot>.trace.txt`.
     trace: Option<std::fs::File>,
     /// The texture the frame's last barrier hands to the display (layout 31): what the title
@@ -242,6 +205,15 @@ pub struct Live {
     /// Left-out slot reads checked (`VICTORY_VKBACK_DEDUPE=check`): seen, would have written,
     /// would have touched a depth twin.
     dedupe_check: [u64; 3],
+    /// One past the last event handled (freeorder.rs: the watermark never passes it).
+    next_seq: u64,
+    /// The last watermark handed to the submission thread to publish.
+    published_w: u64,
+    /// Object releases held back behind held work (live/frees.rs).
+    gone_later: frees::Later,
+    gone_stats: frees::GoneStats,
+    /// The PE waiter tracked for a long-wait report (live/frees.rs `report_long_wait`).
+    long_wait: Option<(u64, std::time::Instant)>,
 }
 
 /// RenderDoc's in-app API (1.6), if its layer is loaded into this process.
@@ -344,7 +316,7 @@ impl Live {
             held: HashMap::new(),
             fence_values: HashMap::new(),
             label_writes: HashMap::new(),
-            wait_stats: (0, 0),
+            held_stats: Default::default(),
             trace: None,
             present_hint: None,
             rdc_on: false,
@@ -355,6 +327,11 @@ impl Live {
             frec_window: false,
             ev_counts: [0; 9],
             dedupe_check: [0; 3],
+            next_seq: 0,
+            published_w: 0,
+            gone_later: Vec::new(),
+            gone_stats: Default::default(),
+            long_wait: None,
         };
         live.store_start();
         live
@@ -396,6 +373,7 @@ impl Live {
                 self.lost_handled = true;
                 // Remaps are not waited for any more (the remapper maps what is left in order).
                 crate::maporder::stop();
+                crate::freeorder::stop();
                 (self.log)(&format!("vkback live: DEVICE LOST at present {}; the renderer stops recording and frees its work (issues: {:?})", self.stats.presents, self.be.issues.iter().filter(|(k, _)| k.contains("lost") || k.contains("failed")).collect::<Vec<_>>()));
                 self.be.release_after_loss();
             }
@@ -410,6 +388,12 @@ impl Live {
         for i in &d.items {
             self.item(&d.bytes, i);
         }
+        if let Some(last) = d.last {
+            self.next_seq = self.next_seq.max(last + 1);
+        }
+        // Held queues go on as soon as they can, not only at the events that release (held.rs: a present
+        // no longer runs other queues' held work).
+        self.poll_held();
         self.be.pf("live: all events (total, includes the rest)", t0);
         if let Some(before) = before {
             let took = started.elapsed();
@@ -493,6 +477,7 @@ impl Live {
                             container_queue(Box::new(move || crate::shaderstore::write_created(&tools, record, jobs, state)));
                             self.be.pf("live: create: shader containers (queued)", t0);
                         }
+                        self.made_again(c.made);
                         self.objects.create(e.seq, &c);
                         self.known.remove(&c.made);
                         // A descriptor heap goes to the backend when it is made, not at its first bind:
@@ -540,16 +525,7 @@ impl Live {
                     Err(_) => self.stats.decode_errors += 1,
                 }
             }
-            Parsed::Gone(id) => {
-                self.be.warm_gone(id);
-                self.be.sstore.gone(id);
-                self.known.remove(&id);
-                if self.objects.get(id, e.seq).is_some_and(|o| self.created.remove(&(id, o.created))) {
-                    self.be.destroy_object(id);
-                }
-                self.objects.gone(e.seq, id);
-                umem::lockwait::lock(&self.meta).unwrap().remove(&id);
-            }
+            Parsed::Gone(id) => self.gone(e.seq, id),
             // (An Execute comes with its slots and lists: `item`.)
             Parsed::Call { entry, this, args } => self.call(e.seq, entry, this, args, &[], &[]),
             _ => {}
@@ -645,8 +621,8 @@ impl Live {
                 if !drop && (self.held.get(&this).is_some_and(|h| !h.is_empty()) || self.lists_wait(recs)) {
                     // victory-gpu `submit_cut`: the lists are given to the queue part by part,
                     // each part behind the value waits it starts at.
-                    self.wait_stats.0 += 1;
-                    if self.wait_stats.0 <= 4 {
+                    self.held_stats.holds += 1;
+                    if self.held_stats.holds <= 4 {
                         (self.log)(&format!("vkback live: queue {this:#x} holds a submission of {} lists behind waits", lists.len()));
                     }
                     for (i, &l) in lists.iter().enumerate() {
@@ -657,10 +633,10 @@ impl Live {
                         let parts = cut_parts(&v);
                         let q = self.held.entry(this).or_default();
                         for (gate, cut) in parts {
-                            q.push_back(Held::Part { list: l, src: v.clone(), cut, gate });
+                            q.push_back(Held::Part { list: l, src: v.clone(), cut, gate, seq });
                         }
                     }
-                    self.release(false);
+                    self.poll_held();
                 } else {
                     let (mut ran, mut ran_recs) = (vec![], vec![]);
                     for (i, &l) in lists.iter().enumerate() {
@@ -692,11 +668,11 @@ impl Live {
             Call::Signal { fence, value } => {
                 self.obj(*fence, seq);
                 if self.held.get(&this).is_some_and(|h| !h.is_empty()) {
-                    self.held.entry(this).or_default().push_back(Held::Signal { fence: *fence, value: *value });
+                    self.held.entry(this).or_default().push_back(Held::Signal { fence: *fence, value: *value, seq });
                 } else {
                     self.signal_now(this, *fence, *value);
                 }
-                self.release(false);
+                self.poll_held();
             }
             Call::Wait { fence, value } => {
                 self.obj(*fence, seq);
@@ -704,27 +680,27 @@ impl Live {
                 // victory-gpu `queue::wait`: what the queue is given next is held until the fence
                 // gets there.
                 if self.held.get(&this).is_some_and(|h| !h.is_empty()) || self.fence_values.get(fence).copied().unwrap_or(0) < *value {
-                    self.held.entry(this).or_default().push_back(Held::Wait { fence: *fence, value: *value });
+                    self.held.entry(this).or_default().push_back(Held::Wait { fence: *fence, value: *value, seq });
                 }
             }
             Call::CopyPageMappingsRanges { .. } => {
                 // victory-gpu `queue::copy_page_mappings`: what the queue holds runs first; the queue
                 // holds what comes after it until it is mapped (`release`, `remap_front`).
                 self.held.entry(this).or_default().push_back(Held::Remap { seq, released: None });
-                self.release(false);
+                self.poll_held();
             }
             Call::FenceSignal { value } => {
                 self.be.fence_signal(this, *value);
                 let v = self.fence_values.entry(this).or_insert(0);
                 *v = (*v).max(*value);
-                self.release(false);
+                self.poll_held();
             }
             Call::Present { resources, .. } => {
-                // victory-gpu: what a queue still holds at a present runs now, whatever it waits
-                // for (a wait is not kept across frames).
+                // The present shows its own queue's work: what that holds, and what it depends on, runs
+                // now; other queues keep what they hold (held.rs, unlike victory-gpu's flush).
                 let t0 = crate::tick::Tick::now();
-                self.release(true);
-                self.be.pf("present: release what queues hold behind waits", t0);
+                self.release_for_present(this);
+                self.be.pf("present: release what the shown frame depends on", t0);
                 crate::lat::ev("present", self.stats.presents + 1, 0);
                 // The presenter's blit and vkQueuePresent follow the frame's work on the submission
                 // thread (`queue_call`); the renderer does not wait for it.
@@ -755,194 +731,6 @@ impl Live {
             }
             _ => {}
         }
-    }
-
-    /// The remap at the front of `queue` (everything the queue was given before it is recorded and
-    /// handed to the submission thread). A deferred one (maporder.rs) is released on the submission
-    /// thread right after those submissions went to the GPU queue (so umem's bind flush waits for
-    /// them), and the queue holds everything after it until the remapper is done: the console's order
-    /// (40d8ca511). The renderer goes on with other queues meanwhile (not ordered against it on the
-    /// console either); signals behind it, and other queues' waits on them, come after it. `all` (a
-    /// present): waits for it. Whether it is done (popped).
-    fn remap_front(&mut self, queue: u64, all: bool) -> bool {
-        let Some(&Held::Remap { seq, released }) = self.held.get(&queue).and_then(|h| h.front()) else { return true };
-        match released {
-            None if crate::maporder::is_deferred(seq) => {
-                let t0 = crate::tick::Tick::now();
-                crate::lat::ev("rmhand", seq, 0);
-                self.be.queue_call(Box::new(move || crate::maporder::release(seq)));
-                self.be.pf("live: remap in queue order: handed to the submission thread", t0);
-                if let Some(Held::Remap { released, .. }) = self.held.get_mut(&queue).and_then(|h| h.front_mut()) {
-                    *released = Some(std::time::Instant::now());
-                }
-                return self.remap_front(queue, all);
-            }
-            None => {}
-            Some(at) => {
-                if !crate::maporder::is_done(seq) {
-                    if !all {
-                        return false;
-                    }
-                    let t0 = crate::tick::Tick::now();
-                    if !crate::maporder::wait_done(seq) {
-                        (self.log)(&format!("vkback live: ERROR page-mapping copy {seq} of queue {queue:#x} not done after 5 s; its queue goes on without it (map-order)"));
-                    }
-                    self.be.pf("live: remap in queue order: present waits for the remapper", t0);
-                }
-                let took = at.elapsed();
-                crate::lat::ev("remap", seq, took.as_micros() as u64);
-                crate::maporder::finished(took, |l| (self.log)(&format!("vkback live: page-mapping copy {seq} of queue {queue:#x}: {l}")));
-            }
-        }
-        self.held.get_mut(&queue).and_then(|h| h.pop_front());
-        crate::maporder::reached(seq);
-        true
-    }
-
-    /// Runs what queues hold as far as it can (the renderer's idle tick: a remap may be done while no
-    /// event comes, e.g. the title waits for a fence behind it).
-    pub fn poll_held(&mut self) {
-        if !self.held.is_empty() {
-            self.release(false);
-        }
-    }
-
-    fn signal_now(&mut self, queue: u64, fence: u64, value: u64) {
-        self.be.signal(queue, fence, value);
-        crate::lat::ev("signal", fence, self.be.submitted_serial());
-        let v = self.fence_values.entry(fence).or_insert(0);
-        *v = (*v).max(value);
-        let serial = self.be.submitted_serial();
-        if let Some(f) = self.on_signal.as_mut() {
-            f(serial, fence, value);
-        }
-    }
-
-    /// Whether a value wait is met: by memory, or by a bottom-of-pipe write submitted before it
-    /// that the GPU has not completed yet (vkback runs one queue in submission order).
-    fn value_met(&self, w: &ValueWait, done: u64) -> bool {
-        if w.address == 0 {
-            return true;
-        }
-        if let Some(&(v, serial)) = self.label_writes.get(&w.address)
-            && serial > done && w.holds_for(v)
-        {
-            return true;
-        }
-        let n = if w.wide { 8 } else { 4 };
-        let mut raw = [0u8; 8];
-        // A value nothing can read (not CPU-mapped and not in umem's mappings, `peek_small` reads both) is
-        // an address the title gave that resolves to nothing: rule 32, loud (it was silently "met" until
-        // boat30-3). It still counts as met, as victory-gpu does, so the queue goes on rather than hang.
-        if !peek_small(w.address, &mut raw[..n]) {
-            self.value_unreadable.set(self.value_unreadable.get() + 1);
-            let a = w.address;
-            umem::loud::fail("vkback live: a wait value cannot be read (counted as met)", || format!("address {a:#x}, {n} bytes"));
-            return true;
-        }
-        w.holds_for(u64::from_le_bytes(raw))
-    }
-
-    /// Whether any of the lists has a value wait not met at its place (writes earlier in the
-    /// submission count, as they run before it).
-    fn lists_wait(&self, lists: &[Option<Arc<Vec<Rec>>>]) -> bool {
-        let done = self.be.completed_serial();
-        let mut local: HashMap<u64, u64> = HashMap::new();
-        for c in lists.iter().flatten().flat_map(|v| v.iter()) {
-            // Only the wait and write calls matter; decoding the rest is skipped.
-            if !matches!(Entry::from_u16(c.entry), Some(Entry::Write32 | Entry::Write64 | Entry::WaitValue | Entry::WaitValue64)) {
-                continue;
-            }
-            let Ok(rec) = decode::decode_call(c.entry, c.this, &c.args) else { continue };
-            match rec.call {
-                Call::Write32 { address, value, .. } => {
-                    local.insert(address, u64::from(value));
-                }
-                Call::Write64 { address, value, b: 0, .. } => {
-                    local.insert(address, value);
-                }
-                Call::WaitValue { address, op, value } | Call::WaitValue64 { address, op, value } => {
-                    let w = ValueWait { address, op, value, wide: matches!(rec.call, Call::WaitValue64 { .. }) };
-                    if local.get(&address).is_some_and(|&v| w.holds_for(v)) {
-                        continue;
-                    }
-                    if !self.value_met(&w, done) {
-                        return true;
-                    }
-                }
-                _ => {}
-            }
-        }
-        false
-    }
-
-    /// victory-gpu `queue::release_held`: runs what queues hold as far as their waits are met
-    /// (`all`: all of it), each queue's in order, until nothing moves.
-    fn release(&mut self, all: bool) {
-        if self.held.values().all(|h| h.is_empty()) {
-            return;
-        }
-        loop {
-            let mut moved = false;
-            let queues: Vec<u64> = self.held.keys().copied().collect();
-            for q in queues {
-                loop {
-                    if matches!(self.held.get(&q).and_then(|h| h.front()), Some(Held::Remap { .. })) {
-                        if !self.remap_front(q, all) {
-                            break;
-                        }
-                        moved = true;
-                        continue;
-                    }
-                    let done = self.be.completed_serial();
-                    let ready = match self.held.get(&q).and_then(|h| h.front()) {
-                        None => break,
-                        Some(Held::Part { gate, .. }) => {
-                            let gate = gate.clone();
-                            let mut met = true;
-                            for w in &gate {
-                                if !self.value_met(w, done) {
-                                    met = false;
-                                    break;
-                                }
-                            }
-                            if !met && all {
-                                self.wait_stats.1 += 1;
-                                if self.wait_stats.1 <= 8 {
-                                    (self.log)(&format!("vkback live: a wait for a memory value was not met at a present: queue {q:#x} runs on ({gate:x?})"));
-                                }
-                            }
-                            met || all
-                        }
-                        Some(Held::Wait { fence, value }) => all || self.fence_values.get(fence).copied().unwrap_or(0) >= *value,
-                        Some(Held::Signal { .. }) => true,
-                        // Handled above.
-                        Some(Held::Remap { .. }) => false,
-                    };
-                    if !ready {
-                        break;
-                    }
-                    moved = true;
-                    match self.held.get_mut(&q).and_then(|h| h.pop_front()) {
-                        Some(Held::Part { list, src, cut, .. }) => {
-                            self.run_list(list, &src, cut.picks());
-                            self.stats.lists_run += 1;
-                            self.be.submit(q, &[list]);
-                            let serial = self.be.submitted_serial();
-                            for (a, v) in label_writes_of(cut.picks().map(|(i, _)| &src[i])) {
-                                self.label_writes.insert(a, (v, serial));
-                            }
-                        }
-                        Some(Held::Signal { fence, value }) => self.signal_now(q, fence, value),
-                        Some(Held::Wait { .. }) | Some(Held::Remap { .. }) | None => {}
-                    }
-                }
-            }
-            if !moved {
-                break;
-            }
-        }
-        self.held.retain(|_, h| !h.is_empty());
     }
 
     /// The object alive now, made known to the backend on first use.
@@ -1203,7 +991,6 @@ pub fn system_clock() -> u64 {
     t.tv_sec as u64 * 10_000_000 + t.tv_nsec as u64 / 100
 }
 
-
 fn monotonic_ns() -> u64 {
     let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
     unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut t) };
@@ -1288,7 +1075,6 @@ fn provide(meta: &Mutex<HashMap<u64, ResMeta>>, k: &TexKey) -> Option<(TextureIn
     Some((info, contents))
 }
 
-
 /// Makes `id` known to `be` at `seq` if not yet present; separated from `Live::obj` so
 /// `slot_reads_inner` can split field borrows while `resolved` borrows `Live::table`.
 fn ensure_obj(
@@ -1328,22 +1114,4 @@ fn ensure_obj(
 /// Whether the latest object of `id` is the one made at `created` and not gone.
 fn o_latest_alive(objects: &ObjectTable, id: u64, created: u64) -> bool {
     objects.latest(id).is_some_and(|o| o.gone.is_none() && o.created == created)
-}
-
-fn label_writes_of<'a>(calls: impl Iterator<Item = &'a Rec>) -> Vec<(u64, u64)> {
-    let mut out: Vec<(u64, u64)> = vec![];
-    for c in calls {
-        if !matches!(Entry::from_u16(c.entry), Some(Entry::Write32 | Entry::Write64)) {
-            continue;
-        }
-        let Ok(rec) = decode::decode_call(c.entry, c.this, &c.args) else { continue };
-        let w = match rec.call {
-            Call::Write32 { address, value, .. } => (address, u64::from(value)),
-            Call::Write64 { address, value, b: 0, .. } => (address, value),
-            _ => continue,
-        };
-        out.retain(|x| x.0 != w.0);
-        out.push(w);
-    }
-    out
 }

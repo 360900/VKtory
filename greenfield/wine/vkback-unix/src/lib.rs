@@ -314,7 +314,7 @@ extern "C" fn last_error(args: *mut c_void) -> i32 {
 pub static __wine_unix_call_funcs: [Entry; LIVE_OP_COUNT] = [
     hello, create_bo, map_fd, close_fd, init, commit, commit_attr, view, unview, decommit, protect,
     pool_create, pool_view, pool_release, pool_destroy, pool_kind, locate, stats,
-    budget, gpu_copy, gpu_fill, last_error, live_events, live_stats, live_done, live_guards, cpu_read_slow, live_window, live_remap, live_remaps, live_hotkey, live_frame,
+    budget, gpu_copy, gpu_fill, last_error, live_events, live_stats, live_done, live_guards, cpu_read_slow, live_window, live_remap, live_remaps, live_hotkey, live_frame, live_frees,
 ];
 
 // ---- vkback live --------------------------------------------------------------------------
@@ -473,6 +473,7 @@ fn renderer(rx: std::sync::mpsc::Receiver<Vec<u8>>) {
                     log_line("vkback live: renderer panicked in its idle tick; it stops (the title goes on)");
                     STOPPED.store(true, Relaxed);
                     vkback::maporder::stop();
+        vkback::freeorder::stop();
                     while let Ok(d) = drx.recv() {
                         QUEUED.fetch_sub(d.len() as u64, Relaxed);
                     }
@@ -497,6 +498,7 @@ fn renderer(rx: std::sync::mpsc::Receiver<Vec<u8>>) {
             log_line("vkback live: renderer panicked on a batch; it stops (the title goes on)");
             STOPPED.store(true, Relaxed);
             vkback::maporder::stop();
+        vkback::freeorder::stop();
             // Keep draining so the title never waits on us.
             while let Ok(d) = drx.recv() {
                 QUEUED.fetch_sub(d.len() as u64, Relaxed);
@@ -594,9 +596,20 @@ extern "C" fn live_remaps(args: *mut c_void) -> i32 {
     let c = unsafe { &mut *(args as *mut Call) };
     if STOPPED.load(Relaxed) {
         vkback::maporder::stop();
+        vkback::freeorder::stop();
     }
     let out = unsafe { std::slice::from_raw_parts_mut(c.a[0] as *mut u64, c.a[1] as usize) };
     c.ret = vkback::maporder::take_released(out, std::time::Duration::from_millis(c.a[2]), c.a[3]) as i64;
+    0
+}
+
+/// The PE side's wait for the free watermark (`OP_LIVE_FREES`, vkback freeorder.rs): o0 = the published
+/// watermark after waiting up to a1 ms for it to reach a0; u64::MAX while no renderer runs (frees go at once).
+extern "C" fn live_frees(args: *mut c_void) -> i32 {
+    let c = unsafe { &mut *(args as *mut Call) };
+    let running = LIVE_TX.lock().unwrap_or_else(|p| p.into_inner()).is_some() && !STOPPED.load(Relaxed);
+    c.o[0] = if running { vkback::freeorder::wait_past(c.a[0], std::time::Duration::from_millis(c.a[1])) } else { u64::MAX };
+    c.ret = 0;
     0
 }
 

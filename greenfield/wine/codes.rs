@@ -104,8 +104,15 @@ pub const OP_LIVE_HOTKEY: u32 = 30;
 /// the title's previous Present, a2 = the title thread's CPU us in that time, a3 = heap-sync us (all
 /// threads), a4 = DirectStorage requests, a5 = DirectStorage KiB. ret 0; never waits.
 pub const OP_LIVE_FRAME: u32 = 31;
+/// vkback live (vkback-unix only), title frees in stream order (vkback freeorder.rs): a0 = a free's stream
+/// position, a1 = ms to wait for the watermark to reach it (everything numbered below it recorded). o0 = the published watermark (u64::MAX: no
+/// renderer runs or it stopped, every free goes at once). ret 0.
+pub const OP_LIVE_FREES: u32 = 32;
+/// A wait for the free watermark this long is logged loudly, on both sides (rule 32: an observation; the
+/// console has no such bound, and nothing is applied early).
+pub const FREES_LOUD_AFTER_MS: u64 = 2000;
 /// Entries of vkback-unix's call table (every call above).
-pub const LIVE_OP_COUNT: usize = OP_LIVE_FRAME as usize + 1;
+pub const LIVE_OP_COUNT: usize = OP_LIVE_FREES as usize + 1;
 /// Entries of umem-unix's call table: OP_HELLO..=OP_LAST_ERROR; the OP_LIVE_* calls are vkback-unix's
 /// only. Both counts derive from the last call of their table, and each table's array type
 /// (`[Entry; N]`) makes a missing or extra entry a build error. (OP_COUNT 27 was hand-kept,

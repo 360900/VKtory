@@ -81,6 +81,7 @@ use twin::{DepthTwin, PLANE_DEPTH, PLANE_STENCIL, PLANES};
 mod listrec;
 mod sync;
 pub mod maporder;
+pub mod freeorder;
 pub(crate) mod gpuprof;
 pub mod notes;
 pub mod landing;
@@ -1605,45 +1606,6 @@ impl VulkanBackend {
     /// Live standalone: the timeline serial of the last submit (what a queue signal waits for).
     pub fn submitted_serial(&self) -> u64 {
         self.serial
-    }
-
-    /// Latency trace: the timestamp query pool (`VKB_LAT`).
-    pub fn lat_init(&mut self) {
-        if !lat::on() || self.lat_pool != vk::QueryPool::null() {
-            return;
-        }
-        unsafe {
-            if let Ok(p) = self.d.dev.create_query_pool(&vk::QueryPoolCreateInfo::default().query_type(vk::QueryType::TIMESTAMP).query_count(LAT_QUERIES), None) {
-                self.lat_pool = p;
-            }
-            let props = self.d.instance.get_physical_device_properties(self.d.phys);
-            lat::ev("period_ps", (props.limits.timestamp_period * 1000.0) as u64, 0);
-        }
-    }
-
-    /// Latency trace: GPU start/end of the merged submissions the timeline has passed.
-    fn lat_collect(&mut self, done: u64) {
-        if self.lat_pool == vk::QueryPool::null() {
-            return;
-        }
-        let mut pend = self.lat_pending.borrow_mut();
-        let mut free = vec![];
-        pend.retain(|&(serial, q, two)| {
-            if serial > done {
-                return true;
-            }
-            let mut r = [0u64; 2];
-            if unsafe { self.d.dev.get_query_pool_results(self.lat_pool, q, &mut r, vk::QueryResultFlags::TYPE_64) }.is_ok() {
-                lat::ev("gpu", serial, r[0]);
-                lat::ev("gpuend", serial, r[1]);
-            }
-            free.extend(two);
-            false
-        });
-        drop(pend);
-        if !free.is_empty() {
-            self.vk.ledger.free(&self.d.dev, self.d.pool, &free, done);
-        }
     }
 
     /// Whether a held submission failed (the device is lost); taken.

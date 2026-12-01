@@ -42,6 +42,8 @@ pub mod xmem;
 pub(crate) mod umem;
 #[cfg(windows)]
 pub(crate) mod memoutside;
+#[cfg(windows)]
+pub(crate) mod freeorder;
 pub(crate) mod viewspace;
 pub(crate) mod cpuprobe;
 pub mod xnetworking;

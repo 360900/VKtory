@@ -427,6 +427,17 @@ pub(crate) fn remaps_released(out: &mut [u64], wait_ms: u64, done: u64) -> Optio
     (st == 0 && call.ret >= 0).then_some(call.ret as usize)
 }
 
+/// Title frees in stream order (`OP_LIVE_FREES`, vkback freeorder.rs): the watermark after waiting up to
+/// `wait_ms` for it to pass `p`. u64::MAX without the unix side (no renderer: frees go at once). Only once
+/// the live path loaded the library (as `hotkey`): never loads it.
+pub(crate) fn frees_watermark(p: u64, wait_ms: u64) -> u64 {
+    let Some(Some(c)) = CLIENT.get() else { return u64::MAX };
+    let mut call = Call { a: [p, wait_ms, 0, 0, 0, 0], ..Default::default() };
+    // SAFETY: as in `send`.
+    let st = unsafe { crate::unixgate::dispatch(c.dispatch, c.funcs, codes::OP_LIVE_FREES, (&raw mut call).cast()) };
+    if st == 0 { call.o[0] } else { u64::MAX }
+}
+
 /// A hotkey went down (`OP_LIVE_HOTKEY`): the unix side only counts it, so any thread may call this.
 /// Only once the live path has loaded the library (the first event batch): this never loads it, so a run
 /// whose `VICTORY_UMEM_SO` is umem-unix (no live calls in its table) never calls past its table.

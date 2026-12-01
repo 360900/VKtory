@@ -39,6 +39,8 @@ pub struct Decoded {
     pub(super) counts: [u64; 4],
     /// The decoder's time for it.
     pub(super) took: std::time::Duration,
+    /// The batch's last event number (title frees are ordered against it, freeorder.rs).
+    pub(super) last: Option<u64>,
 }
 
 impl Decoded {
@@ -86,6 +88,7 @@ impl Decoder {
         let mut items = self.item_pool.pop().unwrap_or_default();
         let mut counts = [0u64; 4];
         let mut at = 0;
+        let mut last = None;
         while bytes.len() - at >= 13 {
             let kind = bytes[at];
             let seq = u64::from_le_bytes(bytes[at + 1..at + 9].try_into().unwrap());
@@ -95,9 +98,10 @@ impl Decoder {
             }
             let range = at + 13..at + 13 + len;
             self.event(kind, seq, &bytes[range.clone()], range, &mut items, &mut counts);
+            last = Some(seq);
             at += 13 + len;
         }
-        Decoded { bytes, items, counts, took: t0.elapsed() }
+        Decoded { bytes, items, counts, took: t0.elapsed(), last }
     }
 
     fn event(&mut self, kind: u8, seq: u64, payload: &[u8], at: Range<usize>, items: &mut Vec<Item>, counts: &mut [u64; 4]) {

@@ -45,6 +45,26 @@ mod maporder;
 #[cfg(windows)]
 mod deserialize;
 
+/// victory-hle `freeorder` (title frees in stream order): the recorder's next event number, which every
+/// event written so far is below.
+#[cfg(windows)]
+pub fn stream_position() -> u64 {
+    record::position()
+}
+
+/// victory-hle `freeorder`: vkback's free watermark after waiting up to `wait_ms` for it to reach `p`
+/// (`OP_LIVE_FREES`); u64::MAX without a renderer (every free goes at once).
+#[cfg(windows)]
+pub fn frees_watermark(p: u64, wait_ms: u64) -> u64 {
+    vklive::frees_watermark(p, wait_ms)
+}
+
+/// victory-hle `freeorder`: hands the buffered events to vkback now (a waiter needs the renderer to see them).
+#[cfg(windows)]
+pub fn flush_events() {
+    vklive::flush();
+}
+
 /// victory-hle (its input poll thread): hotkey `vk` (a Windows virtual-key code, F1-F12) went down; vkback
 /// maps it to an action (greenfield/vkback hotkey.rs). Nothing without vkback live.
 pub fn hotkey(vk: u8) {

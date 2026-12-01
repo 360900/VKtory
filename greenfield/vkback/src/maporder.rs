@@ -12,11 +12,11 @@
 //!   buffer's lock it registers the call's event sequence number here with its destination ranges
 //!   ([`register`]): `deferred` when it leaves the mapping to its remapper thread, otherwise it
 //!   maps at once and says so ([`applied`]).
-//! - The renderer reaches the call in its queue's order (`Live::remap_reached`: at once, or when a
-//!   held queue gets there). A deferred one is released to the remapper ([`release_and_wait`]) after
-//!   every earlier submission went to the GPU (so umem's sparse-bind flush comes after them), and
-//!   the renderer records nothing more until the remapper says it is done: later work of every
-//!   queue sees the new mapping, earlier work the old.
+//! - The renderer reaches the call in its queue's order (live/held.rs `Live::remap_front`: at once, or
+//!   when a held queue gets there). A deferred one is released to the remapper ([`release`]) after
+//!   every earlier submission went to the GPU (so umem's sparse-bind flush comes after them), and its
+//!   queue holds everything after it until the remapper says it is done (other queues go on, as on
+//!   the console); a present waits for it ([`wait_done`]) only when its frame depends on that queue.
 //! - The remapper thread (victory-gpu `maporder.rs`) takes released numbers (`OP_LIVE_REMAPS`),
 //!   maps, and reports them done with its next call.
 //!
@@ -118,9 +118,10 @@ pub const FILL: usize = 2;
 pub const SPAN: usize = 3;
 pub const DESC: usize = 4;
 
-/// How long the renderer waits for one remap before it goes on without it (loud: rule 32). A remap
-/// takes 0.1-50 ms; seconds mean the remapper is stuck (or blocked behind the renderer).
-const WAIT_LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
+/// How long a released remap may take before its queue goes on without it (loud: rule 32): the renderer's
+/// wait at a present (`wait_done`), and a queue that holds it across presents (live/held.rs). A remap takes
+/// 0.1-50 ms, rarely a few hundred; seconds mean the remapper is stuck (or blocked behind the renderer).
+pub const WAIT_LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// The PE side recorded remap `seq` (under its event buffer's lock, so before the renderer can see
 /// the event) with its destination ranges (address, bytes). `deferred`: it maps only once released.
@@ -208,7 +209,7 @@ pub fn is_done(seq: u64) -> bool {
     s.done >= seq || s.stopped
 }
 
-/// Blocks until released remap `seq` is mapped (a present runs what queues hold). False: given up
+/// Blocks until released remap `seq` is mapped (a present whose frame depends on its queue). False: given up
 /// after `WAIT_LIMIT` (logged by the caller, counted here). The time is the renderer's blocked time.
 pub fn wait_done(seq: u64) -> bool {
     let t0 = std::time::Instant::now();
@@ -230,6 +231,12 @@ pub fn wait_done(seq: u64) -> bool {
     COUNTS[C_WAIT_US].fetch_add(us, Relaxed);
     COUNTS[C_WAIT_MAX].fetch_max(us, Relaxed);
     ok
+}
+
+/// A queue that held released remap `seq` across presents gave it up after `WAIT_LIMIT` (logged by the
+/// caller, counted with `wait_done`'s).
+pub fn given_up() {
+    COUNTS[C_GIVEN_UP].fetch_add(1, Relaxed);
 }
 
 /// [`release`] and [`wait_done`].
@@ -322,7 +329,7 @@ pub fn report() -> String {
     };
     let released = c(C_RELEASED);
     format!(
-        "page mappings: applied ahead of their queue position {} ({} pages), reads of pages mapped from the future {} ({} pages); deferred remaps released {} (release to done {:.1} ms total, {:.2} ms each, longest {:.1} ms, over 50 ms {}: only their queue waits; renderer blocked on one at a present {:.1} ms, longest {:.1} ms, given up {}; reads while a remap was under way {}), registered not reached {} (deferred {}), reached but never registered {}; inflight by path: copy-src {}, copy-dst {}, fill {}, other spans {}, descriptor {})",
+        "page mappings: applied ahead of their queue position {} ({} pages), reads of pages mapped from the future {} ({} pages); deferred remaps released {} (release to done {:.1} ms total, {:.2} ms each, longest {:.1} ms, over 50 ms {}: only their queue waits; renderer blocked on one at a present (its frame depends on the queue) {:.1} ms, longest {:.1} ms, given up {}; reads while a remap was under way {}), registered not reached {} (deferred {}), reached but never registered {}; inflight by path: copy-src {}, copy-dst {}, fill {}, other spans {}, descriptor {})",
         c(C_AHEAD),
         c(C_AHEAD_PAGES),
         c(C_READS),
