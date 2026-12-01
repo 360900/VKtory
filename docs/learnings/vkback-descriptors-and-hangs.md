@@ -57,6 +57,11 @@
   vkback does one submit per op, which is far too slow for live play; being fixed.
   Prior art: shadPS4 uses push descriptors or a fresh set per draw; AnyPS5 reuses
   sets keyed by serial. See prior-art.md.
+- **Samplers are one per distinct description** for the device's life (`layout::sampler`,
+  `Dev::samplers`; 2026-12-02). Each pipeline made the static samplers of its set 2 anew and kept
+  them: the world's ~2,500 pipelines held more than the 4,000 NVIDIA's driver allows at a time
+  (`maxSamplerAllocationCount`; `VUID-vkCreateSampler-maxSamplerAllocationCount-04110` in a
+  validation run, gone since; the driver itself never refused one).
 
 ## Other
 

@@ -81,9 +81,9 @@ pub fn sampler_slots(counts: impl IntoIterator<Item = u32>) -> usize {
 }
 
 /// The layout of one pipeline: sets 0 and 1 of [`make`] plus set 2 with its static samplers
-/// (`descs[i]` = s`i` as its shaders declare it, `None` = the default sampler). Returns the layout,
-/// set 2's layout and the samplers (the caller destroys all three with the pipeline).
-pub fn with_samplers(d: &Dev, sets: [vk::DescriptorSetLayout; 2], descs: &[Option<SamplerDesc>]) -> Result<(vk::PipelineLayout, vk::DescriptorSetLayout, Vec<vk::Sampler>), String> {
+/// (`descs[i]` = s`i` as its shaders declare it, `None` = the default sampler). Returns the layout
+/// and set 2's layout (the caller destroys both with the pipeline).
+pub fn with_samplers(d: &Dev, sets: [vk::DescriptorSetLayout; 2], descs: &[Option<SamplerDesc>]) -> Result<(vk::PipelineLayout, vk::DescriptorSetLayout), String> {
     let e = |x: vk::Result| format!("vulkan: {x}");
     let mut samplers = vec![];
     for q in descs {
@@ -100,14 +100,20 @@ pub fn with_samplers(d: &Dev, sets: [vk::DescriptorSetLayout; 2], descs: &[Optio
         let layouts = [sets[0], sets[1], l2];
         let push = [vk::PushConstantRange::default().stage_flags(vk::ShaderStageFlags::ALL).offset(0).size(256)];
         let pl = d.dev.create_pipeline_layout(&vk::PipelineLayoutCreateInfo::default().set_layouts(&layouts).push_constant_ranges(&push), None).map_err(e)?;
-        Ok((pl, l2, samplers))
+        Ok((pl, l2))
     }
 }
 
-/// A D3D12 sampler (static description or heap sampler) as a Vulkan sampler.
+/// A D3D12 sampler (static description or heap sampler) as a Vulkan sampler: the device's one for
+/// that description (`Dev::samplers`; a device may allow as few as 4,000 at a time).
 pub fn sampler(d: &Dev, q: Option<&SamplerDesc>) -> Result<vk::Sampler, String> {
     let dflt = SamplerDesc { filter: 0x15, address: [3, 3, 3], bias: 0.0, aniso: 1, cmp: 1, border: 0, border_rgba: None, min_lod: 0.0, max_lod: 1000.0 };
     let q = viewdesc::sanitise_sampler(&q.copied().unwrap_or(dflt), d.limits.max_sampler_lod_bias);
+    let mut made = umem::lockwait::lock(&d.samplers).unwrap_or_else(|e| e.into_inner());
+    let key = format!("{q:?}");
+    if let Some(&s) = made.get(&key) {
+        return Ok(s);
+    }
     let lin = |b: bool| if b { vk::Filter::LINEAR } else { vk::Filter::NEAREST };
     let addr = |a: u32| match a {
         1 => vk::SamplerAddressMode::REPEAT,
@@ -159,7 +165,9 @@ pub fn sampler(d: &Dev, q: Option<&SamplerDesc>) -> Result<vk::Sampler, String> 
         ci = ci.push_next(&mut red);
     }
     // SAFETY: plain object creation; the chained structs outlive the call.
-    unsafe { d.dev.create_sampler(&ci, None) }.map_err(|e| format!("sampler: {e}"))
+    let s = unsafe { d.dev.create_sampler(&ci, None) }.map_err(|e| format!("sampler: {e}"))?;
+    made.insert(key, s);
+    Ok(s)
 }
 
 #[cfg(test)]
@@ -174,5 +182,18 @@ mod sampler_slot_tests {
         assert_eq!(sampler_slots([0]), 0);
         assert_eq!(sampler_slots([0, 2, 1]), 2);
         assert_eq!(sampler_slots([3, 12]), 9);
+    }
+
+    /// On the card: a description met again is the same sampler, another one is not.
+    #[test]
+    #[ignore = "GPU"]
+    fn one_sampler_a_description() {
+        let d = crate::dev::Dev::new().expect("device");
+        let q = crate::shader::SamplerDesc { filter: 0x15, address: [1, 1, 1], bias: 0.0, aniso: 1, cmp: 1, border: 0, border_rgba: None, min_lod: 0.0, max_lod: 4.0 };
+        let (a, b) = (super::sampler(&d, Some(&q)).unwrap(), super::sampler(&d, Some(&q)).unwrap());
+        assert_eq!(a, b);
+        assert_ne!(super::sampler(&d, None).unwrap(), a);
+        assert_eq!(d.samplers.lock().unwrap().len(), 2);
+        d.destroy_samplers();
     }
 }

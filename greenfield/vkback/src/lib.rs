@@ -213,7 +213,6 @@ struct Pipe {
     trs: std::sync::Arc<Vec<Translated>>,
     layout: vk::PipelineLayout,
     set2_layout: vk::DescriptorSetLayout,
-    samplers: Vec<vk::Sampler>,
 }
 
 /// A pipeline the workers are making: what goes with it once it is there.
@@ -224,7 +223,6 @@ struct PartPipe {
     trs: Vec<Translated>,
     layout: vk::PipelineLayout,
     set2_layout: vk::DescriptorSetLayout,
-    samplers: Vec<vk::Sampler>,
 }
 
 /// A write the GPU must see in command order (descriptor memory, stride table).
@@ -468,7 +466,6 @@ pub struct VulkanBackend {
     writeback: (vk::Pipeline, vk::PipelineLayout),
     rect_buf: Option<Buf>,
     rect_next: u64,
-    heap_samplers: Vec<vk::Sampler>,
     /// Render targets cleared or drawn to, in order of first touch.
     pub touched: Vec<u64>,
     pub issues: notes::Issues,
@@ -830,7 +827,6 @@ impl VulkanBackend {
                 writeback: (vk::Pipeline::null(), vk::PipelineLayout::null()),
                 rect_buf: None,
                 rect_next: 0,
-                heap_samplers: vec![],
                 touched: vec![],
                 issues: Default::default(),
                 dispatches: 0,
@@ -1120,7 +1116,6 @@ impl VulkanBackend {
         }
         self.desc_ctx_reset();
         let s = self.make_sampler(None, false)?;
-        self.heap_samplers.push(s);
         let blob = self.sampler_blob(s);
         let sz = blob.len();
         let mut all = Vec::with_capacity(2048 * sz);
@@ -2330,7 +2325,7 @@ impl VulkanBackend {
         if let Some(gs) = &rect_gs {
             stages.push((vk::ShaderStageFlags::GEOMETRY, pipejob::Code::Shared(gs.clone()), None));
         }
-        let (layout, set2_layout, samplers) = self.pipeline_layout(&trs)?;
+        let (layout, set2_layout) = self.pipeline_layout(&trs)?;
         let gfx = info.graphics.as_deref().map(|g| {
             let (vbinds, vattrs) = self.vertex_input(g);
             self.last_vb_slots = listrec::VbSlots::from_iter(vbinds.iter().map(|b| b.binding));
@@ -2340,7 +2335,7 @@ impl VulkanBackend {
             }
             pipejob::Gfx { g, vbinds, vattrs }
         });
-        let part = PartPipe { vb_slots: std::mem::take(&mut self.last_vb_slots), vb_floats: std::mem::take(&mut self.last_vb_floats), rect_gs: rect_gs.is_some(), trs, layout, set2_layout, samplers };
+        let part = PartPipe { vb_slots: std::mem::take(&mut self.last_vb_slots), vb_floats: std::mem::take(&mut self.last_vb_floats), rect_gs: rect_gs.is_some(), trs, layout, set2_layout };
         self.making_n += 1;
         let job = pipejob::Job { id, n: self.making_n, stages, layout, gfx };
         if self.live {
@@ -2371,20 +2366,17 @@ impl VulkanBackend {
     fn pipe_made(&mut self, id: u64, r: Result<vk::Pipeline, String>, part: PartPipe) -> Result<(), pipewait::NotMade> {
         match r {
             Ok(pipeline) => {
-                let PartPipe { vb_slots, vb_floats, rect_gs, mut trs, layout, set2_layout, samplers } = part;
+                let PartPipe { vb_slots, vb_floats, rect_gs, mut trs, layout, set2_layout } = part;
                 for t in &mut trs {
                     t.spirv = Vec::new();
                 }
-                self.built.insert(id, Pipe { pipeline, vb_slots, vb_floats, rect_gs, trs: std::sync::Arc::new(trs), layout, set2_layout, samplers });
+                self.built.insert(id, Pipe { pipeline, vb_slots, vb_floats, rect_gs, trs: std::sync::Arc::new(trs), layout, set2_layout });
                 Ok(())
             }
             Err(e) => {
                 unsafe {
                     self.d.dev.destroy_pipeline_layout(part.layout, None);
                     self.d.dev.destroy_descriptor_set_layout(part.set2_layout, None);
-                    for s in part.samplers {
-                        self.d.dev.destroy_sampler(s, None);
-                    }
                 }
                 if part.rect_gs {
                     // Made again without the geometry stage at its next draw (the rectangles then
@@ -2403,7 +2395,7 @@ impl VulkanBackend {
 
     /// Pipeline layout whose set 2 holds this pipeline's static samplers (s0..s8 as its shaders
     /// declare them; `layout::with_samplers`).
-    fn pipeline_layout(&mut self, trs: &[Translated]) -> Result<(vk::PipelineLayout, vk::DescriptorSetLayout, Vec<vk::Sampler>), String> {
+    fn pipeline_layout(&mut self, trs: &[Translated]) -> Result<(vk::PipelineLayout, vk::DescriptorSetLayout), String> {
         let mut descs: [Option<shader::SamplerDesc>; 9] = [None; 9];
         let n = layout::sampler_slots(trs.iter().map(|t| t.static_samplers));
         for tr in trs {
@@ -4049,9 +4041,6 @@ impl Drop for VulkanBackend {
                 self.d.dev.destroy_pipeline(p.pipeline, None);
                 self.d.dev.destroy_pipeline_layout(p.layout, None);
                 self.d.dev.destroy_descriptor_set_layout(p.set2_layout, None);
-                for s in p.samplers {
-                    self.d.dev.destroy_sampler(s, None);
-                }
             }
             for v in self.buffer_views.drain(..) {
                 self.d.dev.destroy_buffer_view(v, None);
@@ -4117,9 +4106,7 @@ impl Drop for VulkanBackend {
             for l in self.set_layouts {
                 self.d.dev.destroy_descriptor_set_layout(l, None);
             }
-            for s in self.heap_samplers.drain(..) {
-                self.d.dev.destroy_sampler(s, None);
-            }
+            self.d.destroy_samplers();
             for s in &self.samplers {
                 self.d.dev.destroy_sampler(*s, None);
             }

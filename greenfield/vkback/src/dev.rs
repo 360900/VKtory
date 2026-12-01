@@ -34,6 +34,8 @@ pub struct Dev {
     pub present_wait: bool,
     /// The memory layer that owns the device (keeps it alive).
     pub keep: Option<std::sync::Arc<umem::Memory>>,
+    /// One sampler per distinct description, kept to the device's end (`layout::sampler`).
+    pub samplers: std::sync::Mutex<std::collections::HashMap<String, vk::Sampler>>,
 }
 
 pub struct Buf {
@@ -128,7 +130,7 @@ impl Dev {
             let limits = props.limits;
             let m5 = has_m5.then(|| ash::khr::maintenance5::Device::new(&instance, &dev));
             let depth_bounds = instance.get_physical_device_features(phys).depth_bounds == vk::TRUE;
-            Ok(Dev { entry, instance, phys, dev, queue, family, mem, pool, name, limits, m5, min_lod: false, depth_bounds, conservative: false, custom_border: false, present_wait: false, mesh_queries: mesh.mesh_shader_queries == vk::TRUE, keep: None })
+            Ok(Dev { entry, instance, phys, dev, queue, family, mem, pool, name, limits, m5, min_lod: false, depth_bounds, conservative: false, custom_border: false, present_wait: false, mesh_queries: mesh.mesh_shader_queries == vk::TRUE, keep: None, samplers: Default::default() })
         }
     }
 
@@ -155,7 +157,7 @@ impl Dev {
             let present_wait = m.has_present_wait();
             crate::pipejob::DEPTH_CLIP_EXT.store(m.has_depth_clip_enable(), std::sync::atomic::Ordering::Relaxed);
             let depth_bounds = instance.get_physical_device_features(phys).depth_bounds == vk::TRUE;
-            Ok(Dev { entry, instance, phys, dev, queue, family, mem, pool, name, limits, m5, min_lod, depth_bounds, conservative, custom_border, present_wait, mesh_queries: m.has_mesh_queries(), keep: Some(m) })
+            Ok(Dev { entry, instance, phys, dev, queue, family, mem, pool, name, limits, m5, min_lod, depth_bounds, conservative, custom_border, present_wait, mesh_queries: m.has_mesh_queries(), keep: Some(m), samplers: Default::default() })
         }
     }
 
@@ -264,6 +266,14 @@ impl Dev {
 }
 
 impl Dev {
+    /// Destroys the samplers of [`layout::sampler`](crate::layout::sampler); nothing may use them any more.
+    pub fn destroy_samplers(&self) {
+        for (_, s) in umem::lockwait::lock(&self.samplers).unwrap_or_else(|e| e.into_inner()).drain() {
+            // SAFETY: made on this device, and the caller's pipelines and descriptors are gone.
+            unsafe { self.dev.destroy_sampler(s, None) };
+        }
+    }
+
     /// Submits `cbs` to the device queue (`submit_on`).
     pub fn submit(&self, cbs: &[vk::CommandBuffer], signal: Option<(vk::Semaphore, u64)>, fence: vk::Fence) -> ash::prelude::VkResult<()> {
         submit_on(&self.dev, self.queue, self.keep.as_deref(), cbs, signal, fence)
