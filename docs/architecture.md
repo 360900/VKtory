@@ -48,7 +48,7 @@ Converting them ahead of time from files is only a warm-up.
 | `victory-hle` | console API implementations, host pass-through policy |
 | `victory-gpu` | D3D12.X objects and command lists, recorded and passed to vkback |
 | `greenfield/vkback`, `vkback-unix` | the renderer: Vulkan (RADV) from the recorded command stream |
-| `greenfield/umem` | title memory as GPU memory (dma-buf BOs, sparse window) |
+| `greenfield/umem` | title memory as GPU memory (BOs mmapped through the DRM fd, dma-buf as fallback; sparse window) |
 | `victory-shader` | Xbox shader containers → DXIL (then dxil-spirv → SPIR-V in vkback) |
 | `victory-formats` | the GPU's texture layouts (sizes, tiling, detiling), BCPack, audio codecs |
 | `victory-pipeline` | converter trait, content-addressed cache |

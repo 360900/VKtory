@@ -7,9 +7,13 @@ through `tools/lock.sh gpu` (see "Tests").
 ## Model
 
 Every piece of title memory is an amdgpu buffer object (BO) allocated through
-Vulkan as exportable dma-buf memory, mapped at the title's fixed CPU address with
-`mmap(MAP_FIXED|MAP_SHARED)` of the dma-buf fd, and visible to the GPU through
-VkBuffers with device addresses on the same VkDeviceMemory.
+Vulkan as plain (not exported) memory, mapped at the title's fixed CPU address with
+`mmap(MAP_FIXED|MAP_SHARED)` of the driver's DRM render-node fd at the BO's mmap offset, and visible
+to the GPU through VkBuffers with device addresses on the same VkDeviceMemory. Plain memory lets
+optimal-tiled images (render targets, with DCC/HTILE) bind over title memory. The DRM fd and offset
+are RADV/libdrm internals found through /proc (umem `chunk.rs`): outside the Vulkan spec, not
+against it. Where the setup check of that mapping fails (or with `UMEM_CHUNK_EXPORT=1`) the chunks
+are exported as OPAQUE_FD dma-bufs and mmapped through those instead (the older model below).
 
 Kinds (`Kind`): `Vram` (ReBAR, write-combined), `GttCached`, `GttWriteCombined`.
 `Kind::from_xbox_attributes`: GPU bits 0x2000 (cached) / 0x800 (GPU, no CPU

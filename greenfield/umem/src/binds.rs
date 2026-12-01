@@ -119,7 +119,7 @@ pub(crate) struct Dead {
     pub(crate) after: u64,
     /// The reader timeline value to pass before the memory goes (`reader_reserved` at `bury`).
     pub(crate) reader_after: u64,
-    pub(crate) fd: i32,
+    pub(crate) file: crate::chunk::ChunkFile,
     pub(crate) buffer: vk::Buffer,
     pub(crate) memory: vk::DeviceMemory,
 }
@@ -515,13 +515,13 @@ impl Memory {
 
     /// Frees a chunk's Vulkan objects once the GPU is past everything queued so far (its unbinds,
     /// and the reader's work submitted before them).
-    pub(crate) unsafe fn bury(&self, st: &mut State, fd: i32, buffer: vk::Buffer, memory: vk::DeviceMemory) {
+    pub(crate) unsafe fn bury(&self, st: &mut State, file: crate::chunk::ChunkFile, buffer: vk::Buffer, memory: vk::DeviceMemory) {
         // The flush that carries the unbinds queued so far (sent by the next `send`).
         self.prepare(st, true);
         let o = self.order();
         let after = o.taken.load(Ordering::Acquire);
         let reader_after = o.reader_reserved.load(Ordering::Acquire);
-        st.graveyard.push(Dead { after, reader_after, fd, buffer, memory });
+        st.graveyard.push(Dead { after, reader_after, file, buffer, memory });
     }
 
     /// Frees the buried chunks whose flush ran and whose reader work is done (`reader_reserve`).
@@ -537,7 +537,7 @@ impl Memory {
         st.graveyard.retain(|d| {
             if d.after > done || d.reader_after > read { return true; }
             unsafe {
-                libc::close(d.fd);
+                d.file.close();
                 self.device.destroy_buffer(d.buffer, None);
                 self.device.free_memory(d.memory, None);
             }
@@ -557,8 +557,8 @@ impl Memory {
     /// the state this `Order` was made with.
     pub(crate) unsafe fn reap_all(&self, st: &mut State) {
         for d in st.graveyard.drain(..) {
-            // SAFETY: `d.fd` was returned by `memfd_create` and is not used by another owner here.
-            unsafe { libc::close(d.fd) };
+            // SAFETY: the chunk is gone; nothing maps from its file again.
+            unsafe { d.file.close() };
             // SAFETY: both handles were made by `self.device` and the device is idle per contract.
             unsafe { self.device.destroy_buffer(d.buffer, None) };
             unsafe { self.device.free_memory(d.memory, None) };
