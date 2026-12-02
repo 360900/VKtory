@@ -25,7 +25,6 @@ pub mod fence;
 pub mod frame;
 #[cfg(windows)]
 mod sections;
-#[cfg(windows)]
 pub mod list;
 pub mod unixgate;
 pub mod object;
