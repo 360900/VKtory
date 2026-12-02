@@ -1391,8 +1391,8 @@ impl VulkanBackend {
                 .dst_stage_mask(vk::PipelineStageFlags2::COPY)
                 .dst_access_mask(vk::AccessFlags2::TRANSFER_WRITE)];
             self.vk.cmd_pipeline_barrier2(cb, &vk::DependencyInfo::default().memory_barriers(&pre));
-            for (buf, regions) in by_buf {
-                self.vk.cmd_copy_buffer(cb, self.stage.buf, buf, &regions);
+            for (buf, mut regions) in by_buf {
+                self.vk.cmd_copy_buffer(cb, self.stage.buf, buf, sync::disjoint_staged_regions(&mut regions));
             }
             let post = [vk::MemoryBarrier2::default()
                 .src_stage_mask(vk::PipelineStageFlags2::COPY)

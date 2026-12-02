@@ -16,8 +16,23 @@ noted). Status is *solid* unless marked.
 - Open: dispatches over 65,535 groups are clamped, not spread across z as fxceless does (no
   `USER_DISPATCH_SPREAD` or spread code found in greenfield/main's vkback or victory-shader on
   2026-11-27, by a name search only).
+- **Live staged buffer copies:** Vulkan forbids overlapping destination regions in one
+  `vkCmdCopyBuffer`; staged writes to a shared destination must be resolved to disjoint regions
+  while preserving last-write-wins semantics. See the finding below.
 - The builder-check lesson (mirror `of_builder`, fail open) is at the end; vkback now takes
   victory-gpu's own decision per pipeline (211d763f, live-bridge.md).
+
+## Staged buffer copies (2026-12-02)
+
+- **Solid on RADV with Khronos validation:** one `vkCmdCopyBuffer` call cannot have overlapping
+  destination regions. vkback can queue multiple staged writes to the same buffer before flushing;
+  splitting the command into separate calls is not equivalent to Vulkan's required ordering and
+  would add submissions. The production resolver partitions destination boundaries so each byte
+  belongs to only its latest queued write, then coalesces adjacent source-contiguous ranges.
+- Proof: `cargo test -p vkback --lib staged_copies_` covers triple duplicate ranges, partial and
+  nested overlap, last-write-wins bytes, and the unchanged non-overlap path. An ignored GPU test
+  uploaded real bytes and checked readback after the production resolver and one Vulkan copy;
+  it passed on RADV with `VK_LAYER_KHRONOS_validation` enabled and reported no validation errors.
 
 ## Push constants and user data
 
