@@ -69,6 +69,8 @@ impl VulkanBackend {
         let tp = crate::tick::Tick::now();
         let props = unsafe { self.d.instance.get_physical_device_format_properties(self.d.phys, fmt) }.optimal_tiling_features;
         self.pf("img:   of which format properties (vkGetPhysicalDeviceFormatProperties)", tp);
+        // Creating it is undefined (NVIDIA's driver divides by zero at the clear of a depth format it lacks).
+        if props.is_empty() { return Err(format!("the device has no format {fmt:?} (DXGI {})", desc.format)); }
         let mut usage = vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::TRANSFER_SRC | vk::ImageUsageFlags::TRANSFER_DST;
         let extended = self.storage_needs_extended_usage(desc, fmt, props);
         if props.contains(vk::FormatFeatureFlags::STORAGE_IMAGE) || extended {

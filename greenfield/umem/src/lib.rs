@@ -570,6 +570,7 @@ impl Memory {
                 let mut minlod = vk::PhysicalDeviceImageViewMinLodFeaturesEXT::default();
                 let mut interlock = vk::PhysicalDeviceFragmentShaderInterlockFeaturesEXT::default();
                 let mut depth_clip = vk::PhysicalDeviceDepthClipEnableFeaturesEXT::default();
+                let mut bias = vk::PhysicalDeviceDepthBiasControlFeaturesEXT::default();
                 let mut border = vk::PhysicalDeviceCustomBorderColorFeaturesEXT::default();
                 let mut image64 = vk::PhysicalDeviceShaderImageAtomicInt64FeaturesEXT::default();
                 let mut deriv = vk::PhysicalDeviceComputeShaderDerivativesFeaturesNV::default();
@@ -577,6 +578,8 @@ impl Memory {
                 let mut exts = exts.clone();
                 let mut g2 = vk::PhysicalDeviceFeatures2::default().push_next(&mut g11).push_next(&mut g12).push_next(&mut g13);
                 if has(ash::ext::mesh_shader::NAME) { exts.push(ash::ext::mesh_shader::NAME.as_ptr()); }
+                // A fixed-point depth bias unit on a float depth format (vkback `pipejob::depth_bias`, `Dev::from_umem`).
+                if has(ash::ext::depth_bias_control::NAME) { exts.push(ash::ext::depth_bias_control::NAME.as_ptr()); g2 = g2.push_next(&mut bias); }
                 if has(ash::khr::fragment_shader_barycentric::NAME) { exts.push(ash::khr::fragment_shader_barycentric::NAME.as_ptr()); g2 = g2.push_next(&mut bary); }
                 if has(ash::khr::shader_quad_control::NAME) { exts.push(ash::khr::shader_quad_control::NAME.as_ptr()); g2 = g2.push_next(&mut quad); }
                 if has(ash::khr::shader_maximal_reconvergence::NAME) { exts.push(ash::khr::shader_maximal_reconvergence::NAME.as_ptr()); g2 = g2.push_next(&mut maxrec); }

@@ -156,6 +156,24 @@ impl Dev {
             let custom_border = m.has_custom_border_color();
             let present_wait = m.has_present_wait();
             crate::pipejob::DEPTH_CLIP_EXT.store(m.has_depth_clip_enable(), std::sync::atomic::Ordering::Relaxed);
+            let d16s8 = instance.get_physical_device_format_properties(phys, vk::Format::D16_UNORM_S8_UINT).optimal_tiling_features;
+            // VKB_NO_D16S8=1: the stand-in also where the device has the format, so the reference card can
+            // run it (rule 38). Owner: vkback fmt.rs; kept while a supported device lacks the format.
+            let asked = match std::env::var("VKB_NO_D16S8").as_deref() {
+                Ok("1") => true,
+                Ok("0") | Err(std::env::VarError::NotPresent) => false,
+                v => return Err(format!("VKB_NO_D16S8 is 0 or 1, not {v:?}")),
+            };
+            if !d16s8.contains(vk::FormatFeatureFlags::DEPTH_STENCIL_ATTACHMENT) || asked {
+                // umem's device has every feature of the extension the driver offers.
+                let mut bias = vk::PhysicalDeviceDepthBiasControlFeaturesEXT::default();
+                instance.get_physical_device_features2(phys, &mut vk::PhysicalDeviceFeatures2::default().push_next(&mut bias));
+                if !has_ext(&instance, phys, ash::ext::depth_bias_control::NAME) || bias.least_representable_value_force_unorm_representation != vk::TRUE || bias.depth_bias_exact != vk::TRUE {
+                    return Err("no D16_UNORM_S8_UINT and no exact fixed-point depth bias (VK_EXT_depth_bias_control) for its stand-in: deliberately unhandled".into());
+                }
+                eprintln!("vkback: D32_SFLOAT_S8_UINT stands in for D16_UNORM_S8_UINT");
+                crate::fmt::D16S8_AS_D32.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
             let depth_bounds = instance.get_physical_device_features(phys).depth_bounds == vk::TRUE;
             Ok(Dev { entry, instance, phys, dev, queue, family, mem, pool, name, limits, m5, min_lod, depth_bounds, conservative, custom_border, present_wait, mesh_queries: m.has_mesh_queries(), keep: Some(m), samplers: Default::default() })
         }
