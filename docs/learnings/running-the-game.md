@@ -13,6 +13,10 @@
 
 ## Rules that came from incidents
 
+- **Locked launches use a new shell.** `tools/play.sh` exports the resolved checkout path and
+  run options to the shell started by `tools/lock.sh`. With `VKTORY_ROOT` only set in the
+  parent shell, a measured launch used `/tools/proton-run.sh` and exited 127 before starting Wine.
+
 - **Every GPU or game run goes through**
   `tools/lock.sh gpu <label> <cmd>`, and runs
   `wineserver -k` inside the lock when done. Set `GPU_RUN_MSG="<what this run tests, under 60
