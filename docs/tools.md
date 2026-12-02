@@ -404,7 +404,8 @@ a sample is suspect: repeat without `VICTORY_STACKS` before reading it as the ti
 ### Save points
 - `tools/save.sh backup|restore|add|list`: named copies of the title's save folder in the prefix
   (`VKTORY_PREFIX`), kept under `VKTORY_DATA/saves-backup/`. `add <name> <zip-or-dir>` stores a save without
-  touching the current one. `play.sh` with `VKTORY_SAVE=<name>` restores that copy for one run and puts the
+  touching the current one. A failed import keeps any previous copy with that name.
+  `play.sh` with `VKTORY_SAVE=<name>` restores that copy for one run and puts the
   saves from before back when the run ends (a killed run leaves them as `before-run-<run>-<pid>`), so a scene starts
   from the same point every time.
 - With `VKTORY_LOCK=1`, the GPU lock covers the backup and both restores, so a second
