@@ -375,7 +375,13 @@ impl Live {
             (self.log)("vkback live: batch() after take_decoder(): the batch is left out");
             return;
         };
-        let d = dec.decode(b.to_vec());
+        let d = match dec.decode(b.to_vec()) {
+            Ok(d) => d,
+            Err(e) => {
+                (self.log)(&format!("vkback live: invalid renderer event batch: {e}"));
+                return;
+            }
+        };
         self.run(&d);
         dec.reuse(d);
         self.decoder = Some(dec);

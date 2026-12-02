@@ -522,7 +522,11 @@ fn decoder(mut dec: vkback::live::Decoder, rx: std::sync::mpsc::Receiver<Vec<u8>
             dec.decode(b)
         }));
         let sent = match r {
-            Ok(d) => tx.send(d).is_ok(),
+            Ok(Ok(d)) => tx.send(d).is_ok(),
+            Ok(Err(e)) => {
+                log_line(&format!("vkback live: invalid renderer event batch: {e}"));
+                false
+            }
             Err(_) => {
                 log_line("vkback live: the list stage panicked on a batch");
                 false
