@@ -156,6 +156,56 @@ pub fn spirv_words(bytes: &[u8]) -> Result<Vec<u32>, String> {
     Ok(words)
 }
 
+/// What the translator is told of the device (victory-shader `set_vkback_host`): its widest subgroup
+/// and whether it is AMD hardware. translate-dir's `--host`, so in its fingerprint and the cache's key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Host {
+    pub lanes: u32,
+    pub rdna: bool,
+    /// dxil-probe's `--device` with `lanes`: the smallest subgroup, DenormPreserve for 16- and 64-bit floats.
+    pub min_lanes: u32,
+    pub denorm: [bool; 2],
+}
+
+impl Host {
+    pub fn of(instance: &ash::Instance, phys: ash::vk::PhysicalDevice) -> Result<Host, String> {
+        let (mut v12, mut v13) = (ash::vk::PhysicalDeviceVulkan12Properties::default(), ash::vk::PhysicalDeviceVulkan13Properties::default());
+        let mut p = ash::vk::PhysicalDeviceProperties2::default().push_next(&mut v12).push_next(&mut v13);
+        // SAFETY: `phys` is a device of `instance` (the caller's), the chain is three live structs.
+        unsafe { instance.get_physical_device_properties2(phys, &mut p) };
+        let (rdna, lanes) = (p.properties.vendor_id == 0x1002, v13.max_subgroup_size);
+        if lanes != 32 && lanes != 64 {
+            return Err(format!("the device's subgroups have up to {lanes} lanes: the translator writes for 32 or 64"));
+        }
+        Ok(Host { lanes, rdna, min_lanes: v13.min_subgroup_size, denorm: [v12.shader_denorm_preserve_float16, v12.shader_denorm_preserve_float64].map(|b| b == ash::vk::TRUE) })
+    }
+
+    /// The first discrete GPU's, the device umem and [`crate::dev::Dev::new`] take: for a tool without one.
+    pub fn probe() -> Result<Host, String> {
+        let e = |x: ash::vk::Result| format!("vulkan: {x}");
+        // SAFETY: an instance of its own, destroyed before the return; nothing else holds its handles.
+        unsafe {
+            let entry = ash::Entry::load().map_err(|e| e.to_string())?;
+            let app = ash::vk::ApplicationInfo::default().api_version(ash::vk::make_api_version(0, 1, 3, 0));
+            let instance = entry.create_instance(&ash::vk::InstanceCreateInfo::default().application_info(&app), None).map_err(e)?;
+            let host = instance.enumerate_physical_devices().map_err(e).and_then(|d| {
+                let p = d.into_iter().find(|&p| instance.get_physical_device_properties(p).device_type == ash::vk::PhysicalDeviceType::DISCRETE_GPU);
+                Host::of(&instance, p.ok_or("no discrete GPU")?)
+            });
+            instance.destroy_instance(None);
+            host
+        }
+    }
+
+    pub(crate) fn args(self) -> [String; 2] {
+        ["--host".into(), format!("{},{}", self.lanes, self.rdna as u8)]
+    }
+
+    pub fn probe_args(self) -> [String; 2] {
+        ["--device".into(), format!("{},{},{},{}", self.min_lanes, self.lanes, self.denorm[0] as u8, self.denorm[1] as u8)]
+    }
+}
+
 /// BLAKE3 (16 hex digits) of the translate-dir and dxil-probe binaries: one translator build.
 /// Part of the shader cache's key (`cache_folder`) and the key of the warm-up list
 /// (`warm::Warm::open`), so translations made by another build are not reused (they were, keyed
@@ -190,9 +240,9 @@ pub fn tools_fingerprint(translate_dir: &std::path::Path, probe: &std::path::Pat
 /// `Err`: a tool cannot be read or translate-dir does not answer `--fingerprint` (a build from
 /// before it). There is no key to fall back on that would not share a folder between translators,
 /// so the callers refuse to start.
-pub fn cache_folder(translate_dir: &Path, probe: &Path) -> Result<(String, String), String> {
+pub fn cache_folder(translate_dir: &Path, probe: &Path, host: Host) -> Result<(String, String), String> {
     let build = tools_fingerprint(translate_dir, probe).ok_or_else(|| format!("{} or {} cannot be read", translate_dir.display(), probe.display()))?;
-    let o = Command::new(translate_dir).arg("--fingerprint").output().map_err(|e| format!("{} --fingerprint: {e}", translate_dir.display()))?;
+    let o = Command::new(translate_dir).arg("--fingerprint").args(host.args()).output().map_err(|e| format!("{} --fingerprint: {e}", translate_dir.display()))?;
     let said = String::from_utf8_lossy(&o.stdout).trim().to_owned();
     if !o.status.success() || said.is_empty() || !said.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(format!("{} does not answer --fingerprint (built before 2026-11-28? rebuild greenfield/vkback/translate): {}", translate_dir.display(), String::from_utf8_lossy(&o.stderr).lines().next().unwrap_or("no output")));
@@ -200,6 +250,7 @@ pub fn cache_folder(translate_dir: &Path, probe: &Path) -> Result<(String, Strin
     let mut h = blake3::Hasher::new();
     h.update(said.as_bytes());
     h.update(build.as_bytes());
+    h.update(host.probe_args()[1].as_bytes());
     Ok((format!("tr-{}", &h.finalize().to_hex()[..16]), build))
 }
 

@@ -1,6 +1,7 @@
 // dxil-probe: translate one raw DXIL module (LLVM bitcode inside a DXBC container) with dxil-spirv,
 // using the "bindless descriptor heap" interface described in README.md. Prints one JSON line.
 // usage: dxil-probe in.dxil out.spv --user-dwords N --root c:SLOT,s:SLOT,u:SLOT,... [--vkmm] [--ssbo-roots]
+//        [--device MIN,MAX,D16,D64]: the device's subgroup sizes and DenormPreserve for 16 and 64 bits (default: RADV's)
 #include "dxil_spirv_c.h"
 #include <cstdint>
 #include <unistd.h>
@@ -133,12 +134,13 @@ static std::string esc(const std::string &s) {
 
 int main(int argc, char **argv) {
 	if (argc < 3) return 2;
-	Ctx ctx; unsigned user_dwords = 0; bool vkmm = false, legacy_coh = false;
+	Ctx ctx; unsigned user_dwords = 0, dev[4] = {32, 64, 1, 1}; bool vkmm = false, legacy_coh = false;
 	for (int i = 3; i < argc; i++) {
 		if (!strcmp(argv[i], "--user-dwords") && i + 1 < argc) user_dwords = atoi(argv[++i]);
 		else if (!strcmp(argv[i], "--vkmm")) vkmm = true;
 		else if (!strcmp(argv[i], "--push-base") && i + 1 < argc) ctx.push_base = atoi(argv[++i]);
 		else if (!strcmp(argv[i], "--legacy-coherent")) legacy_coh = true;
+		else if (!strcmp(argv[i], "--device") && i + 1 < argc) { if (sscanf(argv[++i], "%u,%u,%u,%u", dev, dev + 1, dev + 2, dev + 3) != 4) return 2; }
 		else if (!strcmp(argv[i], "--root") && i + 1 < argc) {
 			std::string s = argv[++i]; size_t p = 0;
 			while (p < s.size()) {
@@ -176,9 +178,9 @@ int main(int argc, char **argv) {
 		OPT(dxil_spv_option_typed_uav_read_without_format, {DXIL_SPV_OPTION_TYPED_UAV_READ_WITHOUT_FORMAT}, DXIL_SPV_TRUE);
 		OPT(dxil_spv_option_scalar_block_layout, {DXIL_SPV_OPTION_SCALAR_BLOCK_LAYOUT}, DXIL_SPV_TRUE, DXIL_SPV_TRUE);
 		OPT(dxil_spv_option_barycentric_khr, {DXIL_SPV_OPTION_BARYCENTRIC_KHR}, DXIL_SPV_TRUE);
-		OPT(dxil_spv_option_subgroup_properties, {DXIL_SPV_OPTION_SUBGROUP_PROPERTIES}, 32, 64);
+		OPT(dxil_spv_option_subgroup_properties, {DXIL_SPV_OPTION_SUBGROUP_PROPERTIES}, dev[0], dev[1]);
 		OPT(dxil_spv_option_compute_shader_derivatives, {DXIL_SPV_OPTION_COMPUTE_SHADER_DERIVATIVES}, DXIL_SPV_FALSE, DXIL_SPV_TRUE);
-		OPT(dxil_spv_option_denorm_preserve_support, {DXIL_SPV_OPTION_DENORM_PRESERVE_SUPPORT}, DXIL_SPV_TRUE, DXIL_SPV_TRUE);
+		OPT(dxil_spv_option_denorm_preserve_support, {DXIL_SPV_OPTION_DENORM_PRESERVE_SUPPORT}, dev[2] ? DXIL_SPV_TRUE : DXIL_SPV_FALSE, dev[3] ? DXIL_SPV_TRUE : DXIL_SPV_FALSE);
 		OPT(dxil_spv_option_quad_control_reconvergence, {DXIL_SPV_OPTION_QUAD_CONTROL_RECONVERGENCE}, DXIL_SPV_TRUE, DXIL_SPV_TRUE, DXIL_SPV_FALSE);
 		OPT(dxil_spv_option_min_precision_native_16bit, {DXIL_SPV_OPTION_MIN_PRECISION_NATIVE_16BIT}, DXIL_SPV_FALSE);
 		OPT(dxil_spv_option_shader_i8_dot, {DXIL_SPV_OPTION_SHADER_I8_DOT}, DXIL_SPV_TRUE);

@@ -1444,18 +1444,18 @@ pub fn host_settings() -> [u32; 4] {
     ]
 }
 
-/// The host vkback runs translated shaders on: waves of up to 64 lanes, RDNA's float behaviour,
-/// raw twins of the views 2^21 slots above the title's, and the null view slot below them. One
-/// definition for vkback's translate-dir and the PE side's translation of the same shaders
-/// (victory-gpu, for the descriptor slots a draw reads). These were the D3D12 host device's
-/// probed values on the RX 9070 XT (host.rs, descriptor/host.rs `probe_view_limit`) until that
-/// device went (cleanup, 2026-11-29).
-pub fn set_vkback_host() {
-    set_host_max_wave(64);
-    set_host_rdna(true);
+/// The host vkback runs translated shaders on: waves of up to `lanes` lanes, RDNA's float behaviour if
+/// `rdna`, raw twins of the views 2^21 slots above the title's, the null view slot below them. One definition
+/// for vkback's translate-dir and the PE side's translation (victory-gpu): both are told vkback's device.
+pub fn set_vkback_host(lanes: u32, rdna: bool) {
+    set_host_max_wave(lanes);
+    set_host_rdna(rdna);
     super::shader::set_raw_views(VKBACK_RAW_VIEWS);
     super::shader::set_view_heap_limit(VKBACK_RAW_VIEWS - 1);
 }
+
+/// [`set_vkback_host`]'s arguments where no device is asked (offline tools): RADV on RDNA.
+pub const VKBACK_HOST: (u32, bool) = (64, true);
 
 /// Where vkback's raw twins of the views start ([`set_vkback_host`]; vkback `RAW_TWIN`).
 pub const VKBACK_RAW_VIEWS: u32 = 1 << 21;

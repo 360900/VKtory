@@ -191,6 +191,10 @@ fn load() -> Option<Client> {
             tracing::warn!(status = st, ret = init.ret, error = %last_error(&c), "umem: init failed");
             return None;
         }
+        // (0: a unix library without a renderer, umem-unix)
+        if init.o[2] != 0 {
+            victory_gpu::pipeline::set_host(init.o[2] as u32, init.o[3] != 0);
+        }
         tracing::info!(%so, capture_replay = init.o[1], device_bias = %format!("{:#x}", init.o[0]), "umem: on (title GPU memory placed by umem by its attributes, VRAM title memory at most {} MiB)", TITLE_VRAM_MAX / MIB);
         std::thread::Builder::new().name("umem-summary".into()).spawn(summary).ok();
         super::cpuprobe::start();
