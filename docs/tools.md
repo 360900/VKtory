@@ -396,8 +396,10 @@ a sample is suspect: repeat without `VICTORY_STACKS` before reading it as the ti
 - `tools/save.sh backup|restore|add|list`: named copies of the title's save folder in the prefix
   (`VKTORY_PREFIX`), kept under `VKTORY_DATA/saves-backup/`. `add <name> <zip-or-dir>` stores a save without
   touching the current one. `play.sh` with `VKTORY_SAVE=<name>` restores that copy for one run and puts the
-  saves from before back when the run ends (a killed run leaves them as `before-run-<run>`), so a scene starts
+  saves from before back when the run ends (a killed run leaves them as `before-run-<run>-<pid>`), so a scene starts
   from the same point every time.
+- With `VKTORY_LOCK=1`, the GPU lock covers the backup and both restores, so a second
+  run cannot replace the shared prefix's saves while the first run is using them.
 - Each launch creates its own timestamped run directory with a unique suffix, including when two
   launches start in the same second. The directory name also identifies its pre-run save backup.
 

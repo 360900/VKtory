@@ -1,6 +1,6 @@
 # Running the game and probes
 
-## Current state (2026-11-27)
+## Current state (2026-12-02)
 
 - Every run: `tools/lock.sh gpu` with `GPU_RUN_MSG`, `wineserver -k` inside the lock, MangoHud on
   (off for captures). Every build: `tools/lock.sh build` (one at a time, low priority). Measurement
@@ -10,6 +10,9 @@
   `VICTORY_STACKS`, perf from a user-space package, hardware watchpoints (DR0-3).
 - Open: one shared, parameterised run script in the repo instead of each agent's copy in
   the scratch dir (docs/TASKS.md).
+- With `VKTORY_SAVE` and `VKTORY_LOCK=1`, the GPU lock covers save backup, activation, the title run,
+  and restoration. Otherwise a second run can replace the shared prefix save before waiting for the
+  GPU lock (reproduced with two concurrent fixture runs, 2026-12-02).
 
 ## Rules that came from incidents
 
