@@ -16,6 +16,10 @@ Branch greenfield/shore-jar (worktree VIctory-gf-shorejar, off greenfield/test-1
   **Verified by the maintainer** at the bank on bin7 (probe-play run play-1129-124958): "the shore is perfect now".
 - **The clamp now reports every record it changes** (rule 32, c20b90789): vk.log lines "... record changed
   by the clamp (...)" with the words read, pipeline and frame (first 16 per kind/reason), all counted.
+  Not a draw record without instances (2026-12-02): it is empty before and after the clamp. Seen on
+  NVIDIA at the world's start (issue #179): 192 Draw ops of one submission over 90 records of one
+  argument buffer, [0, 0, 0, 0] before it, [X, 0 or 1, 0, 0] in it (one X of 2^23 or more, in title
+  memory when the op is recorded), [720, 0 or 1, 0, 0] after; 190 had no instances. *Open:* who writes X.
 - **Glass jar speckles: one draw makes them; partly explained.** *Solid*: the glass pipeline (mesh
   ba8d52f4 + pixel b37565055f2f7d3b) takes the 2560x1440 HDR target from ~0.0001 to up to 65504 (fp16's
   largest; nan/inf 0: finite values above 65504 exported round-toward-zero) at the jar; every later pass
