@@ -998,16 +998,12 @@ Route today: console RDNA ISA -> victory-shader -> DXIL -> dxil-spirv -> SPIR-V 
   the console does it.
 - **Inventory (2026-12-02, private main 0cbd7951c):**
   - **Done:** pool-empty assert patches and their 2,622-site table (#212 plus the private table, scrub rule, build
-    stopgap and run flag); renderer port 2 (descriptor-store patches at hand-found offsets, 9388397).
+    stopgap and run flag); renderer port 2 (descriptor-store patches at hand-found offsets, 9388397); `write_sites`, `titlewrite`
+    (+ decode.rs, the guards' beside mechanism) and `VICTORY_POKE` (73304fd; issue #265).
   - **Watchdog patches** (`victory-loader/src/hooks.rs` `WATCHDOG`, two offsets for build 1.0.2.1, keyed by
     `BUILD_1_0_2_1`; applied on every run, `windows.rs`): the title's own GPU hang check ends it when a wait
     takes too long (#16, "The title exits with code 1 seconds after reaching the world"). Needed today: removing
     them first needs the cause fixed (what the check measures and why our timing trips it), then delete.
-  - **`write_sites` + `titlewrite`** (victory-loader `write_sites.rs`, victory-gpu `titlewrite.rs` + `decode.rs`,
-    ~1,400 lines): rewrite the title's flag-setting stores found by their faults and interpose its `memcpy`, to
-    save guard faults. Opt-in (`VICTORY_WRITE_SITES`), enabled by no run: delete.
-  - **`VICTORY_POKE`** (apps/victory `run.rs`, diagnostics build): writes bytes at title offsets twice a second
-    to keep its main-loop tick alive. Delete.
   - **`console_insn` instruction patches:** emulating Zen 2-only instructions (`clzero`, `monitorx`/`mwaitx`) on
     CPUs without them is CPU support and stays; on by default it also *rewrites* the title's code at each such
     place after the first fault (`VICTORY_PATCH_WAITS`, `VICTORY_PATCH_CLZERO`) to avoid the exception cost.
