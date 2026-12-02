@@ -1444,10 +1444,9 @@ pub fn host_settings() -> [u32; 4] {
     ]
 }
 
-/// The host vkback runs translated shaders on: waves of up to `lanes` lanes, RDNA's float behaviour
-/// if `rdna`, raw twins of the views 2^21 slots above the title's, and the null view slot below them.
-/// One definition for vkback's translate-dir and the PE side's translation of the same shaders
-/// (victory-gpu, for the descriptor slots a draw reads): both are told vkback's device.
+/// The host vkback runs translated shaders on: waves of up to `lanes` lanes, RDNA's float behaviour if
+/// `rdna`, raw twins of the views 2^21 slots above the title's, the null view slot below them. One definition
+/// for vkback's translate-dir and the PE side's translation (victory-gpu): both are told vkback's device.
 pub fn set_vkback_host(lanes: u32, rdna: bool) {
     set_host_max_wave(lanes);
     set_host_rdna(rdna);
