@@ -455,20 +455,6 @@ to translate or compile new shaders are exempt and reported separately.
 - **Start:** the validation run in `docs/tools.md` ("Vulkan validation run"); `greenfield/vkback/src/dev.rs`
   (device features), `greenfield/vkback/src/layout.rs`, `greenfield/vkback/src/present.rs`.
 
-### Pool-empty asserts patched away
-- **Goal:** the title's pools never run full, so the loader no longer has to silence the title's own "pool empty"
-  check; the patch, its switch and its site list are deleted.
-- **Known:** when one of the title's fixed-size pools has no free slot, the title stops on an `int3`. With
-  `VICTORY_POOL_NO_ASSERT=1` (set by every run setup today) the loader turns those `int3`s into NOPs, so a full
-  pool returns null instead: two sites named in the loader plus 2,622 inlined allocator copies, which need a
-  per-build site list. This hides a title assert (AGENTS.md: a crash beats a good-looking wrong run), and a
-  caller that does not expect null may fault later. The fill it was made for (`INSTANCE_LIST` at 45000/45000 in
-  the opening cutscene, ~frame 950) came from the old D3D12 host dropping culling work, which this renderer no
-  longer has. Step 1: count the sites hit instead of patching them (boat with cutscenes, house); if no pool
-  fills, delete everything. If one does, find why (on the console it does not) and fix that; a stopgap that
-  stays meanwhile finds the sites in the loaded executable itself instead of reading a list.
-- **Start:** `crates/victory-loader/src/hooks.rs` (`disarm_pool_asserts`, `POOL_ASSERTS`).
-
 ### Pipeline and view state gaps
 - **Goal:** apply every pipeline and view state the title sets, or count it loudly.
 - **Known:** an audit listed state the old D3D12 path applied that vkback did not: depth bounds, alpha to coverage,
@@ -927,6 +913,11 @@ Route today: console RDNA ISA -> victory-shader -> DXIL -> dxil-spirv -> SPIR-V 
 ### Slim victory-gpu
 - **Goal:** remove D3D12-era layers no run uses.
 - **Known:** opt-in paths nobody enables (`port_descriptors.rs`, 519 lines; `titlewrite` + decode, ~1,100 lines),
+  Renderer port 2 (`port_descriptors.rs` + victory-loader `descriptor_sites.rs`) patches six of the title's
+  descriptor-record stores at hand-found offsets: two suspects by definition (a patch of title code, a table derived
+  from the title). PR #201 asked to make it the default; refused 2026-12-02. Its A B B A (+1.6 fps, renderer -1.6 ms,
+  heap sync 9 -> 6.5 ms in slow frames) measures what reading whole changed heap pages costs: fix that in the heap
+  sync without patching the title ("Descriptor heap as one array, not seven typed ones"), then delete port 2.
   a test-only `Written::Value`, root-signature tests that fail on every run because the host D3D12 serializer is
   gone, write watching requested on every title reservation although nothing reads it (removal decided).
   victory-gpu's own shader cache (`shader_cache.rs`, 578 lines, set up at every start by `apps/victory/src/run.rs`
