@@ -2,7 +2,7 @@
 //! root has it): rule 4 (file size), rule 2 (every env toggle is registered), rule 25 (the tape) and
 //! rule 3 for the unix call codes (`unix_call_codes_come_from_codes_rs`).
 //!
-//! The toggle walk runs over the Rust sources of `ROOTS`; the size check covers every crate in the
+//! The toggle walk runs over all Rust sources (`ROOTS`); the size check covers every crate in the
 //! game build (`SIZE_ROOTS`). Their data lives in `greenfield/tools/policy/`:
 //! - `oversize.txt`: files over the 1,500-line limit, each with the count it had when listed.
 //!   A listed file fails when it grows past that count, an unlisted one when it passes 1,500.
@@ -24,8 +24,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 /// Source trees the checks cover, relative to the repository root.
-const ROOTS: &[&str] = &["greenfield", "crates/victory-gpu", "crates/victory-hle"];
-/// The size check covers every crate, not just the three the toggle walk reads (TASKS "Oversized files").
+const ROOTS: &[&str] = &["greenfield", "crates", "apps"];
+/// The size check covers every crate (TASKS "Oversized files").
 const SIZE_ROOTS: &[&str] = &["greenfield", "crates"];
 const WARN_LINES: usize = 800;
 const FAIL_LINES: usize = 1500;
