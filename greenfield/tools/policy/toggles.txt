@@ -116,9 +116,6 @@ VICTORY_OPEN_ONE_VIEW                    gpu
 VICTORY_PAGE_PARTS                       gpu
 VICTORY_PAGE_WRITES                      gpu
 VICTORY_PLACED_FILLER                    gpu
-VICTORY_PORT_DESCRIPTORS                 gpu
-VICTORY_PORT_DESCRIPTORS_CHECK           gpu
-VICTORY_PORT_DESCRIPTORS_EVERY           gpu
 VICTORY_SAFE_COPY                        gpu
 VICTORY_SAME_RECORDS                     gpu
 VICTORY_SHADER_FRESH                     gpu

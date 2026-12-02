@@ -912,12 +912,11 @@ Route today: console RDNA ISA -> victory-shader -> DXIL -> dxil-spirv -> SPIR-V 
 
 ### Slim victory-gpu
 - **Goal:** remove D3D12-era layers no run uses.
-- **Known:** opt-in paths nobody enables (`port_descriptors.rs`, 519 lines; `titlewrite` + decode, ~1,100 lines),
-  Renderer port 2 (`port_descriptors.rs` + victory-loader `descriptor_sites.rs`) patches six of the title's
-  descriptor-record stores at hand-found offsets: two suspects by definition (a patch of title code, a table derived
-  from the title). PR #201 asked to make it the default; refused 2026-12-02. Its A B B A (+1.6 fps, renderer -1.6 ms,
-  heap sync 9 -> 6.5 ms in slow frames) measures what reading whole changed heap pages costs: fix that in the heap
-  sync without patching the title ("Descriptor heap as one array, not seven typed ones"), then delete port 2.
+- **Known:** opt-in paths nobody enables (`titlewrite` + decode, ~1,100 lines),
+  Renderer port 2 (title descriptor-store patches at hand-found offsets) is deleted (2026-12-02, after PR #201
+  asked to make it the default). Its A B B A (+1.6 fps, renderer -1.6 ms, heap sync 9 -> 6.5 ms in slow frames)
+  measures what reading whole changed heap pages costs: fix that in the heap sync without patching the title
+  ("Descriptor heap as one array, not seven typed ones").
   a test-only `Written::Value`, root-signature tests that fail on every run because the host D3D12 serializer is
   gone, write watching requested on every title reservation although nothing reads it (removal decided).
   victory-gpu's own shader cache (`shader_cache.rs`, 578 lines, set up at every start by `apps/victory/src/run.rs`
