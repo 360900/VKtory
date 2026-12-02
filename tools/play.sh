@@ -33,8 +33,9 @@ case "$VKTORY_CONSOLE" in
 esac
 export VKTORY_CONSOLE
 
-D=$VKTORY_RUNS/$(date +%Y%m%d-%H%M%S)
-mkdir -p "$D"
+mkdir -p -- "$VKTORY_RUNS"
+# Concurrent launches must never share logs, input commands, or a save backup name.
+D=$(mktemp -d -- "$VKTORY_RUNS/$(date +%Y%m%d-%H%M%S)-XXXXXX")
 if [ -n "${VKTORY_SAVE:-}" ]; then
     # The saves from before go to a copy named after this run, put back when the run ends and then
     # dropped; a run killed before that leaves the copy (save.sh list) instead of losing the saves.
