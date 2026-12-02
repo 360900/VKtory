@@ -13,6 +13,10 @@
 
 ## Rules that came from incidents
 
+- **A lock error stops the command.** Only lock contention should wait. An invalid or unwritable
+  lock path must fail before launching the build or the measured run, since running through it would
+  make both the results and the shared GPU state unreliable.
+
 - **Locked launches use a new shell.** `tools/play.sh` exports the resolved checkout path and
   run options to the shell started by `tools/lock.sh`. With `VKTORY_ROOT` only set in the
   parent shell, a measured launch used `/tools/proton-run.sh` and exited 127 before starting Wine.
