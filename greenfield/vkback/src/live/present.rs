@@ -3,6 +3,8 @@ use super::*;
 
 impl Live {
     pub(super) fn present(&mut self, resources: &[u64]) {
+        // The frame's slot reads are done: count the held ones it touched (`heldread`).
+        self.be.held_read_present();
         // Debug trigger files are polled by `triggers.rs`, off this thread; take their bits once. A bit can come
         // from a stat made before this thread removed the file (the work can outlast the 20 ms poll), so each
         // use checks its file again; a probe frame in progress ends at the next present whatever the bits say.
@@ -26,7 +28,7 @@ impl Live {
             let med = v[v.len() / 2];
             let s = &self.stats;
             let line = format!(
-                "vkback live: {:.1} fps, {:.1} ms/frame median ({:.1} ms/frame recording and submitting lists) | lists run {} dropped {} | presents {} shown {} | lag {} MB | pipelines built {} | textures {} empty {} refreshed {} ({} MB) | targets unresolved {} | issues {} | slots retried after a refusal {} | {}",
+                "vkback live: {:.1} fps, {:.1} ms/frame median ({:.1} ms/frame recording and submitting lists) | lists run {} dropped {} | presents {} shown {} | lag {} MB | pipelines built {} | textures {} empty {} refreshed {} ({} MB) | targets unresolved {} | issues {} | slots retried after a refusal {} | {} | {}",
                 1000.0 / med.max(0.001),
                 med,
                 self.gpu_ms / v.len() as f64,
@@ -42,7 +44,7 @@ impl Live {
                 self.be.refreshed.1 >> 20,
                 s.targets_unresolved,
                 self.be.issues.len(),
-                s.slots_retried, self.be.remade.report()
+                s.slots_retried, crate::heldread::report(), self.be.remade.report()
             );
             (self.log)(&line);
             (self.log)(&format!("  profile since the last line: {}", self.be.prof_report()));

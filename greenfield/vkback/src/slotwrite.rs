@@ -106,6 +106,7 @@ impl VulkanBackend {
     /// A slot read whose words are unchanged (live's cache hit): only precise sync's read set.
     #[inline]
     pub fn slot_read_at(&mut self, addr: u64) {
+        self.arena.held_read(addr);
         crate::tlcap::slot_read(addr);
         if self.precise && !self.direct {
             self.cur_reads.insert(addr);
@@ -124,6 +125,7 @@ impl VulkanBackend {
     /// [`VulkanBackend::slot_read_at`] with a precomputed primary-heap `index`.
     #[inline]
     pub fn slot_read_at_index(&mut self, addr: u64, index: u32) {
+        self.arena.held_read(addr);
         if self.precise && !self.direct {
             self.cur_reads.insert(addr);
         }

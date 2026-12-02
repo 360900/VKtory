@@ -28,7 +28,7 @@ pub mod viewdesc;
 pub mod live;
 pub mod switches;
 mod triggers;
-mod remade;
+mod remade; mod heldread;
 mod selfread;
 pub mod present;
 pub mod hotkey;
