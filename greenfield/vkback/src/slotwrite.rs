@@ -212,7 +212,6 @@ impl VulkanBackend {
                     self.pf("be:  of which vkCreateSampler (write_view)", t1);
                     if let Ok(s) = made {
                         self.sampler_cache.insert(*w, s);
-                        self.heap_samplers.push(s);
                     }
                     made
                 }
