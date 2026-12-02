@@ -158,7 +158,8 @@ maintainer from reports; the owning or next agent fills in the exact commands.
 - **Limits:** a PASS means "same as main", not "same as the console" (docs/TASKS.md).
 
 ### Clamp report (rule 32)
-- **Answers:** every indirect argument record vkback's clamp changed (raw words, pipeline, frame); first 16 per
+- **Answers:** every indirect argument record vkback's clamp changed (raw words, pipeline, frame; not a draw record
+  without instances, empty either way); first 16 per
   kind/reason in vk.log, all counted as issues. Since loud-fail each entry is a rule-32 error (`umem::loud::fail`), so
   `VKB_STRICT=1` aborts on the first one.
 - **Where:** vkback `clampreport.rs` + `shaders/clamp.comp` (c20b90789).
