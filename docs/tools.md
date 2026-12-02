@@ -345,6 +345,8 @@ a sample is suspect: repeat without `VICTORY_STACKS` before reading it as the ti
   When the worktree is on a path this wine cannot see (a `/run/host/...` mount), build with `--no-run`, copy
   the exes from `target/x86_64-pc-windows-msvc/debug/deps/` into a `$HOME` directory and run
   `tools/proton-run.sh <dir>/victory_hle-*.exe` (and the `tests/*-*.exe` binaries) from there.
+  Without `DISPLAY` and `WAYLAND_DISPLAY`, proton-run.sh runs Wine in `gamescope --backend headless` (Wine
+  otherwise waits forever at its first window-system call) and passes the test exe's exit status through.
 - **Cost:** ~2-5 min build, ~10 s run, no GPU lock. **Limits:** the NTFS link-limit test always fails under
   wine (it needs a real NTFS temp folder); 2026-12-01: 169 passed, that 1 failed, 2 ignored, the three
   integration tests pass.
