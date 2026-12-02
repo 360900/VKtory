@@ -49,8 +49,7 @@ fn main() {
             .chunks_exact(4)
             .map(|c| format!("{:#010x}", u32::from_le_bytes(c.try_into().unwrap())))
             .collect();
-        rs += &format!("pub const {name}: &[u32] = &[{}];
-", words.join(", "));
+        rs += &format!("pub const {name}: &[u32] = &[{}];\n", words.join(", "));
     }
     std::fs::write(Path::new(&out).join("blend_spv.rs"), rs).unwrap();
 }

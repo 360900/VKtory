@@ -266,6 +266,21 @@ pub fn strides_dynamic(bindings: usize) -> bool {
 /// clip" (state.c:3742), which also leaves depth unclamped where the title clips.
 pub static DEPTH_CLIP_EXT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// The constant depth bias and, where a float format stands in for the depth format's 16 bits
+/// (`d16_as_d32`: `fmt::d16_as_d32`), the representation that keeps the console's unit: 2^-16 as 256
+/// units of 2^-24 (VK_EXT_depth_bias_control, which `Dev::from_umem` requires then; vkd3d-proton forces
+/// the same representation for D16 and D24, `vkd3d_get_depth_bias_representation`).
+pub(crate) fn depth_bias(bias: i32, d16_as_d32: bool) -> (f32, Option<vk::DepthBiasRepresentationInfoEXT<'static>>) {
+    if d16_as_d32 {
+        let info = vk::DepthBiasRepresentationInfoEXT::default()
+            .depth_bias_representation(vk::DepthBiasRepresentationEXT::LEAST_REPRESENTABLE_VALUE_FORCE_UNORM)
+            .depth_bias_exact(true);
+        (bias as f32 * 256.0, Some(info))
+    } else {
+        (bias as f32, None)
+    }
+}
+
 /// The rasterizer's depth clamp and, with the extension, its depth clip info for DepthClipEnable `clip`.
 pub(crate) fn depth_clip(clip: bool, ext: bool) -> (bool, Option<vk::PipelineRasterizationDepthClipStateCreateInfoEXT<'static>>) {
     if ext {
@@ -273,6 +288,17 @@ pub(crate) fn depth_clip(clip: bool, ext: bool) -> (bool, Option<vk::PipelineRas
     } else {
         (!clip, None)
     }
+}
+
+/// The render targets a pipeline description names, bounded to D3D12's 8 (rt_formats/blend are
+/// fixed arrays of 8). A description with more fails loudly (rule 32, listrec::beyond_d3d12), the
+/// same way the Call::Targets list decode reports it (live.rs); the first 8 are used, as D3D12 would
+/// refuse the description outright. For rt_count <= 8 this is rt_count, exactly as before.
+fn rt_span(count: u32) -> usize {
+    if count as usize > 8 {
+        crate::listrec::beyond_d3d12("more than D3D12's 8 render targets", || format!("vkback: {count} in the pipeline description; the first 8 used"));
+    }
+    (count as usize).min(8)
 }
 
 fn make_gfx(dev: &ash::Device, cache: vk::PipelineCache, gx: &Gfx, sci: &[vk::PipelineShaderStageCreateInfo], layout: vk::PipelineLayout, uses: &crate::pipestate::SpirvUses) -> Result<vk::Pipeline, String> {
@@ -304,13 +330,14 @@ fn make_gfx(dev: &ash::Device, cache: vk::PipelineCache, gx: &Gfx, sci: &[vk::Pi
         umem::loud::fail("pipeline cull mode outside D3D12's 1..3 (none)", || format!("vkback: value {}", g.cull_mode));
     }
     let (clamp, mut clip_info) = depth_clip(g.depth_clip, DEPTH_CLIP_EXT.load(std::sync::atomic::Ordering::Relaxed));
+    let (bias, mut bias_info) = depth_bias(g.depth_bias, fmt::d16_as_d32(g.depth_format));
     let rs = vk::PipelineRasterizationStateCreateInfo::default()
         .depth_clamp_enable(clamp)
         .polygon_mode(if g.fill_mode == 2 { vk::PolygonMode::LINE } else { vk::PolygonMode::FILL })
         .cull_mode(match g.cull_mode { 2 => vk::CullModeFlags::FRONT, 3 => vk::CullModeFlags::BACK, _ => vk::CullModeFlags::NONE })
         .front_face(if g.front_ccw { vk::FrontFace::COUNTER_CLOCKWISE } else { vk::FrontFace::CLOCKWISE })
         .depth_bias_enable(g.depth_bias != 0 || g.slope_scaled_bias != 0.0)
-        .depth_bias_constant_factor(g.depth_bias as f32)
+        .depth_bias_constant_factor(bias)
         .depth_bias_clamp(g.depth_bias_clamp)
         .depth_bias_slope_factor(g.slope_scaled_bias)
         .line_width(1.0);
@@ -327,6 +354,10 @@ fn make_gfx(dev: &ash::Device, cache: vk::PipelineCache, gx: &Gfx, sci: &[vk::Pi
     };
     let rs = match clip_info.as_mut() {
         Some(c) => rs.push_next(c),
+        None => rs,
+    };
+    let rs = match bias_info.as_mut() {
+        Some(b) => rs.push_next(b),
         None => rs,
     };
     // Alpha to coverage and the sample mask (victory-gpu pipeline/host.rs passes BlendState.AlphaToCoverageEnable
@@ -368,7 +399,7 @@ fn make_gfx(dev: &ash::Device, cache: vk::PipelineCache, gx: &Gfx, sci: &[vk::Pi
     // Dual-source blending writes render target 0 only: vkd3d-proton zeroes the other targets' blend
     // state and keeps only RT 0 active (state.c:5670-5679), so they are not written (dualsrc.rs).
     let dual = crate::dualsrc::is_dual_source(&g.blend[0]);
-    for i in 0..g.rt_count as usize {
+    for i in 0..rt_span(g.rt_count) {
         let f = fmt::dxgi(g.rt_formats[i], false).map_or_else(
             || {
                 if g.rt_formats[i] != 0 {
@@ -648,6 +679,18 @@ mod tests {
         assert!(s.contains("victory/vkback/pipelines-1002-7550-ab00"), "{s}");
     }
 
+    /// A pipeline description's render target count is bounded to D3D12's 8: <= 8 unchanged, and
+    /// more does not index the fixed [_; 8] arrays out of bounds (it reports loudly, rule 32).
+    #[test]
+    fn rt_count_past_d3d12s_8_is_bounded_and_reported() {
+        use super::rt_span;
+        assert_eq!(rt_span(0), 0);
+        assert_eq!(rt_span(3), 3);
+        assert_eq!(rt_span(8), 8, "D3D12's maximum is kept as is");
+        assert_eq!(rt_span(9), 8, "one past the limit is bounded, not panicking");
+        assert_eq!(rt_span(u32::MAX), 8);
+    }
+
     #[test]
     fn capture_tools_turn_the_shared_cache_off() {
         use super::cache_skip_reason as r;
@@ -662,7 +705,18 @@ mod tests {
 
 #[cfg(test)]
 mod depth_clip_tests {
-    use super::depth_clip;
+    use super::{depth_bias, depth_clip};
+
+    #[test]
+    fn a_float_stand_in_for_16_bit_depth_keeps_the_bias_unit() {
+        let (bias, info) = depth_bias(-3, false);
+        assert!(bias == -3.0 && info.is_none());
+        let (bias, info) = depth_bias(-3, true);
+        let info = info.unwrap();
+        assert_eq!(bias, -768.0);
+        assert_eq!(info.depth_bias_representation, ash::vk::DepthBiasRepresentationEXT::LEAST_REPRESENTABLE_VALUE_FORCE_UNORM);
+        assert_eq!(info.depth_bias_exact, ash::vk::TRUE);
+    }
 
     #[test]
     fn with_the_extension_depth_is_clamped_and_clipped_by_the_title() {

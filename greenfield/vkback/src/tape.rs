@@ -100,7 +100,8 @@ pub enum Op {
     UpdateBuffer { buf: vk::Buffer, offset: u64, at: u32, len: u32 },
     BindPipeline(vk::PipelineBindPoint, vk::Pipeline),
     /// vkback's two descriptor buffers, their offsets for sets 0 and 1 and the embedded samplers of set 2 (`bind_descriptors`).
-    BindDescriptors(vk::PipelineBindPoint, vk::PipelineLayout, [vk::DeviceAddress; 2]),
+    /// The buffers too where given: the command buffer's first bind (`desccheck::Bound::bound`).
+    BindDescriptors(vk::PipelineBindPoint, vk::PipelineLayout, Option<[vk::DeviceAddress; 2]>),
     BindVertexBuffer { first: u32, buf: vk::Buffer, offset: u64, size: Option<u64>, stride: Option<u64> },
     BindVertexBuffers { first: u32, bufs: Vec<vk::Buffer>, offsets: Vec<u64>, sizes: Option<Vec<u64>>, strides: Option<Vec<u64>> },
     BindIndexBuffer(vk::Buffer, u64, vk::IndexType),
@@ -518,12 +519,14 @@ pub unsafe fn replay(f: &Fns, cb: vk::CommandBuffer, op: &Op, bytes: &[u8]) {
             Op::UpdateBuffer { buf, offset, at, len } => d.cmd_update_buffer(cb, *buf, *offset, &bytes[*at as usize..(*at + *len) as usize]),
             Op::BindPipeline(bp, p) => d.cmd_bind_pipeline(cb, *bp, *p),
             Op::BindDescriptors(bp, layout, a) => {
-                crate::desccheck::check_bind(*a);
-                let infos = [
-                    vk::DescriptorBufferBindingInfoEXT::default().address(a[0]).usage(vk::BufferUsageFlags::RESOURCE_DESCRIPTOR_BUFFER_EXT),
-                    vk::DescriptorBufferBindingInfoEXT::default().address(a[1]).usage(vk::BufferUsageFlags::SAMPLER_DESCRIPTOR_BUFFER_EXT),
-                ];
-                f.dbx.cmd_bind_descriptor_buffers(cb, &infos);
+                if let Some(a) = a {
+                    crate::desccheck::check_bind(*a);
+                    let infos = [
+                        vk::DescriptorBufferBindingInfoEXT::default().address(a[0]).usage(vk::BufferUsageFlags::RESOURCE_DESCRIPTOR_BUFFER_EXT),
+                        vk::DescriptorBufferBindingInfoEXT::default().address(a[1]).usage(vk::BufferUsageFlags::SAMPLER_DESCRIPTOR_BUFFER_EXT),
+                    ];
+                    f.dbx.cmd_bind_descriptor_buffers(cb, &infos);
+                }
                 f.dbx.cmd_set_descriptor_buffer_offsets(cb, *bp, *layout, 0, &[0, 1], &[0, 0]);
                 f.dbx.cmd_bind_descriptor_buffer_embedded_samplers(cb, *bp, *layout, 2);
             }
@@ -645,10 +648,10 @@ impl Tape {
     pub unsafe fn cmd_bind_pipeline(&self, cb: vk::CommandBuffer, bp: vk::PipelineBindPoint, p: vk::Pipeline) {
         direct_or_tape!(self, cb, self.f.dev.cmd_bind_pipeline(cb, bp, p), Op::BindPipeline(bp, p))
     }
-    /// `VulkanBackend::bind_descriptors`'s three calls: the resource and sampler descriptor buffers
-    /// at `a`, sets 0 and 1 at their starts, set 2's embedded samplers.
+    /// `VulkanBackend::bind_descriptors`'s calls: the resource and sampler descriptor buffers at `a` (once a
+    /// command buffer), sets 0 and 1 at their starts, set 2's embedded samplers.
     pub unsafe fn bind_descriptor_buffers(&self, cb: vk::CommandBuffer, bp: vk::PipelineBindPoint, layout: vk::PipelineLayout, a: [vk::DeviceAddress; 2]) {
-        self.desc.bound(cb, usize::from(bp == vk::PipelineBindPoint::COMPUTE));
+        let a = self.desc.bound(cb, usize::from(bp == vk::PipelineBindPoint::COMPUTE)).then_some(a);
         if is_virtual(cb) {
             self.push(cb, Op::BindDescriptors(bp, layout, a));
         } else {

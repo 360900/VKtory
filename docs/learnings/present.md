@@ -25,6 +25,12 @@ reports the title's top-level window).
 
 ## How it works
 
+- **X11 event tests:** `real_events_decode` uses events and errors from an X server. A set
+  `DISPLAY` can still point to a server the process cannot reach, and headless CI needs a
+  server of its own to exercise the test. The CI job starts Xvfb for this check. To run it
+  locally with Xvfb and xauth installed, run from `greenfield/`:
+  `xvfb-run -a cargo test -p vkback --lib --locked present::xcb::tests::real_events_decode -- --ignored --exact`.
+
 - **winex11 keeps each HWND's X window in the window property `__wine_x11_whole_window`.**
   *Solid* (Proton experimental_11.0 winex11 window.c `whole_window_prop`, set in
   `create_whole_window` and removed in `destroy_whole_window`; the string is in Proton
@@ -181,3 +187,12 @@ measurements below, full screen + VRR as the normal way the game runs.
   pair did not fire in that run (timing-dependent).
 - **What holds:** the renderer touches the fence and the swapchain only when `Out::queued` is 0 (comment at the check in
   `show`).
+
+## The compile line's blend read past its panel (2026-12-01)
+
+- `present/blend.frag` indexed the panel's buffer by the fragment's position without a bound, and
+  helper invocations outside the quad read too: up to a row past the buffer. RADV reads on.
+  NVIDIA's driver (620.73) takes an MMU fault and loses the device at the first present that shows
+  the line, the world's start (Xid 13, 109, 31; `VK_EXT_device_fault` named the page after the
+  panel's buffer). The coordinates are clamped to the panel now; 10 world runs since without a
+  fault there.

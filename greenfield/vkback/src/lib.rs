@@ -28,7 +28,7 @@ pub mod viewdesc;
 pub mod live;
 pub mod switches;
 mod triggers;
-mod remade;
+mod remade; mod heldread;
 mod selfread;
 pub mod present;
 pub mod hotkey;
@@ -213,7 +213,6 @@ struct Pipe {
     trs: std::sync::Arc<Vec<Translated>>,
     layout: vk::PipelineLayout,
     set2_layout: vk::DescriptorSetLayout,
-    samplers: Vec<vk::Sampler>,
 }
 
 /// A pipeline the workers are making: what goes with it once it is there.
@@ -224,7 +223,6 @@ struct PartPipe {
     trs: Vec<Translated>,
     layout: vk::PipelineLayout,
     set2_layout: vk::DescriptorSetLayout,
-    samplers: Vec<vk::Sampler>,
 }
 
 /// A write the GPU must see in command order (descriptor memory, stride table).
@@ -468,7 +466,6 @@ pub struct VulkanBackend {
     writeback: (vk::Pipeline, vk::PipelineLayout),
     rect_buf: Option<Buf>,
     rect_next: u64,
-    heap_samplers: Vec<vk::Sampler>,
     /// Render targets cleared or drawn to, in order of first touch.
     pub touched: Vec<u64>,
     pub issues: notes::Issues,
@@ -485,7 +482,6 @@ pub struct VulkanBackend {
     texback: texback::TexBack,
     pub slot_writes: (u64, u64),
     msdebug: Option<Buf>,
-    mem_watch: HashMap<u64, Vec<u32>>,
     qpool: vk::QueryPool,
     qstats: bool,
     slot_dbg: HashMap<u32, String>,
@@ -830,7 +826,6 @@ impl VulkanBackend {
                 writeback: (vk::Pipeline::null(), vk::PipelineLayout::null()),
                 rect_buf: None,
                 rect_next: 0,
-                heap_samplers: vec![],
                 touched: vec![],
                 issues: Default::default(),
                 dispatches: 0,
@@ -845,7 +840,6 @@ impl VulkanBackend {
                 texback: Default::default(),
                 slot_writes: (0, 0),
                 msdebug: None,
-                mem_watch: HashMap::new(),
                 // VKB_WATCH_PIPELINE=<hex id>: dumps the push words of that pipeline's draws and
                 // dispatches, and notes slot views for the dump. Owner: vkback (greenfield/main).
                 // Reason: debugging one pass's bindings. Remove once the world renders as on the
@@ -1120,7 +1114,6 @@ impl VulkanBackend {
         }
         self.desc_ctx_reset();
         let s = self.make_sampler(None, false)?;
-        self.heap_samplers.push(s);
         let blob = self.sampler_blob(s);
         let sz = blob.len();
         let mut all = Vec::with_capacity(2048 * sz);
@@ -1393,8 +1386,8 @@ impl VulkanBackend {
                 .dst_stage_mask(vk::PipelineStageFlags2::COPY)
                 .dst_access_mask(vk::AccessFlags2::TRANSFER_WRITE)];
             self.vk.cmd_pipeline_barrier2(cb, &vk::DependencyInfo::default().memory_barriers(&pre));
-            for (buf, regions) in by_buf {
-                self.vk.cmd_copy_buffer(cb, self.stage.buf, buf, &regions);
+            for (buf, mut regions) in by_buf {
+                self.vk.cmd_copy_buffer(cb, self.stage.buf, buf, sync::disjoint_staged_regions(&mut regions));
             }
             let post = [vk::MemoryBarrier2::default()
                 .src_stage_mask(vk::PipelineStageFlags2::COPY)
@@ -1780,7 +1773,7 @@ impl VulkanBackend {
         match self.pipelines.get(&id) {
             Some(p) => {
                 let shaders: Vec<String> = p.shaders.iter().map(|(s, i)| format!("{s}:{}", self.cfg.shaders.get(*i as usize).map_or("?", |x| x.1.as_str()))).collect();
-                let g = p.graphics.as_deref().map(|g| format!("inputs {:?} cull {} ccw {} depth {} rt {:?} blend0 {:?} clip {}", g.inputs, g.cull_mode, g.front_ccw, g.depth_enable, &g.rt_formats[..g.rt_count as usize], g.blend[0], g.depth_clip));
+                let g = p.graphics.as_deref().map(|g| format!("inputs {:?} cull {} ccw {} depth {} rt {:?} blend0 {:?} clip {}", g.inputs, g.cull_mode, g.front_ccw, g.depth_enable, &g.rt_formats[..(g.rt_count as usize).min(8)], g.blend[0], g.depth_clip));
                 format!("{shaders:?} {g:?}")
             }
             None => "unknown".into(),
@@ -2330,7 +2323,7 @@ impl VulkanBackend {
         if let Some(gs) = &rect_gs {
             stages.push((vk::ShaderStageFlags::GEOMETRY, pipejob::Code::Shared(gs.clone()), None));
         }
-        let (layout, set2_layout, samplers) = self.pipeline_layout(&trs)?;
+        let (layout, set2_layout) = self.pipeline_layout(&trs)?;
         let gfx = info.graphics.as_deref().map(|g| {
             let (vbinds, vattrs) = self.vertex_input(g);
             self.last_vb_slots = listrec::VbSlots::from_iter(vbinds.iter().map(|b| b.binding));
@@ -2340,7 +2333,7 @@ impl VulkanBackend {
             }
             pipejob::Gfx { g, vbinds, vattrs }
         });
-        let part = PartPipe { vb_slots: std::mem::take(&mut self.last_vb_slots), vb_floats: std::mem::take(&mut self.last_vb_floats), rect_gs: rect_gs.is_some(), trs, layout, set2_layout, samplers };
+        let part = PartPipe { vb_slots: std::mem::take(&mut self.last_vb_slots), vb_floats: std::mem::take(&mut self.last_vb_floats), rect_gs: rect_gs.is_some(), trs, layout, set2_layout };
         self.making_n += 1;
         let job = pipejob::Job { id, n: self.making_n, stages, layout, gfx };
         if self.live {
@@ -2371,20 +2364,17 @@ impl VulkanBackend {
     fn pipe_made(&mut self, id: u64, r: Result<vk::Pipeline, String>, part: PartPipe) -> Result<(), pipewait::NotMade> {
         match r {
             Ok(pipeline) => {
-                let PartPipe { vb_slots, vb_floats, rect_gs, mut trs, layout, set2_layout, samplers } = part;
+                let PartPipe { vb_slots, vb_floats, rect_gs, mut trs, layout, set2_layout } = part;
                 for t in &mut trs {
                     t.spirv = Vec::new();
                 }
-                self.built.insert(id, Pipe { pipeline, vb_slots, vb_floats, rect_gs, trs: std::sync::Arc::new(trs), layout, set2_layout, samplers });
+                self.built.insert(id, Pipe { pipeline, vb_slots, vb_floats, rect_gs, trs: std::sync::Arc::new(trs), layout, set2_layout });
                 Ok(())
             }
             Err(e) => {
                 unsafe {
                     self.d.dev.destroy_pipeline_layout(part.layout, None);
                     self.d.dev.destroy_descriptor_set_layout(part.set2_layout, None);
-                    for s in part.samplers {
-                        self.d.dev.destroy_sampler(s, None);
-                    }
                 }
                 if part.rect_gs {
                     // Made again without the geometry stage at its next draw (the rectangles then
@@ -2403,7 +2393,7 @@ impl VulkanBackend {
 
     /// Pipeline layout whose set 2 holds this pipeline's static samplers (s0..s8 as its shaders
     /// declare them; `layout::with_samplers`).
-    fn pipeline_layout(&mut self, trs: &[Translated]) -> Result<(vk::PipelineLayout, vk::DescriptorSetLayout, Vec<vk::Sampler>), String> {
+    fn pipeline_layout(&mut self, trs: &[Translated]) -> Result<(vk::PipelineLayout, vk::DescriptorSetLayout), String> {
         let mut descs: [Option<shader::SamplerDesc>; 9] = [None; 9];
         let n = layout::sampler_slots(trs.iter().map(|t| t.static_samplers));
         for tr in trs {
@@ -3010,21 +3000,6 @@ impl VulkanBackend {
                     watch::after_op(&label, self.rec.cur_pipeline);
                     self.rt_after_op(&label);
                     self.probe_after_op(&label);
-                    // VKB_WATCHMEM=<addr hex>[,...]: the op after which 16 bytes there change.
-                    // Owner, reason and removal as `VKB_WATCH` (watch.rs).
-                    if let Ok(list) = crate::envc!("VKB_WATCHMEM") {
-                        for a in list.split(',') {
-                            let Ok(a) = u64::from_str_radix(a.trim_start_matches("0x"), 16) else { continue };
-                            if !self.tm.as_ref().is_some_and(|t| t.is_committed(a, 16)) {
-                                continue;
-                            }
-                            let w: Vec<u32> = (0..4).map(|i| std::ptr::read_volatile((a as *const u32).add(i))).collect();
-                            if self.mem_watch.get(&a) != Some(&w) {
-                                eprintln!("[mem change] {a:#x}: {:x?} -> {w:x?} after {label}", self.mem_watch.get(&a));
-                                self.mem_watch.insert(a, w);
-                            }
-                        }
-                    }
                     self.d.dev.reset_command_buffer(cb, vk::CommandBufferResetFlags::empty()).unwrap();
                     self.d.dev.begin_command_buffer(cb, &vk::CommandBufferBeginInfo::default().flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT)).unwrap();
                     self.bound.0 = vk::CommandBuffer::null();
@@ -4049,9 +4024,6 @@ impl Drop for VulkanBackend {
                 self.d.dev.destroy_pipeline(p.pipeline, None);
                 self.d.dev.destroy_pipeline_layout(p.layout, None);
                 self.d.dev.destroy_descriptor_set_layout(p.set2_layout, None);
-                for s in p.samplers {
-                    self.d.dev.destroy_sampler(s, None);
-                }
             }
             for v in self.buffer_views.drain(..) {
                 self.d.dev.destroy_buffer_view(v, None);
@@ -4117,9 +4089,7 @@ impl Drop for VulkanBackend {
             for l in self.set_layouts {
                 self.d.dev.destroy_descriptor_set_layout(l, None);
             }
-            for s in self.heap_samplers.drain(..) {
-                self.d.dev.destroy_sampler(s, None);
-            }
+            self.d.destroy_samplers();
             for s in &self.samplers {
                 self.d.dev.destroy_sampler(*s, None);
             }

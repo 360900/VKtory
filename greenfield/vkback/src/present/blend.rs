@@ -10,14 +10,14 @@ mod spv {
 }
 
 /// The push constants of blend.vert/blend.frag: `rect` (NDC), the panel's address, its origin in
-/// the image and its width in pixels.
+/// the image and its size in pixels.
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct Push {
     rect: [f32; 4],
     addr: [u32; 2],
     origin: [i32; 2],
-    width: u32,
+    size: [i32; 2],
 }
 
 pub struct Blend {
@@ -113,7 +113,7 @@ impl Blend {
         let att = vk::RenderingAttachmentInfo::default().image_view(self.views[idx]).image_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL).load_op(vk::AttachmentLoadOp::LOAD).store_op(vk::AttachmentStoreOp::STORE);
         let ri = vk::RenderingInfo::default().render_area(area).layer_count(1).color_attachments(std::slice::from_ref(&att));
         let ndc = |v: u32, size: u32| v as f32 / size as f32 * 2.0 - 1.0;
-        let push = Push { rect: [ndc(x, ew), ndc(y, eh), ndc(x + pw, ew), ndc(y + ph, eh)], addr: [addr as u32, (addr >> 32) as u32], origin: [x as i32, y as i32], width: pw };
+        let push = Push { rect: [ndc(x, ew), ndc(y, eh), ndc(x + pw, ew), ndc(y + ph, eh)], addr: [addr as u32, (addr >> 32) as u32], origin: [x as i32, y as i32], size: [pw as i32, ph as i32] };
         // SAFETY: `Push` is repr(C), plain data.
         let bytes = unsafe { std::slice::from_raw_parts((&push as *const Push).cast::<u8>(), std::mem::size_of::<Push>()) };
         unsafe {

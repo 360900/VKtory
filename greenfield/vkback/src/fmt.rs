@@ -1,9 +1,25 @@
 //! DXGI format numbers to Vulkan formats.
 use ash::vk::Format as F;
 
+/// D32_SFLOAT_S8_UINT stands in for D16_UNORM_S8_UINT (`Dev::from_umem`: the device has none, as NVIDIA's,
+/// or VKB_NO_D16S8 asks). Depth is then finer than the console's 16 bits; its bias unit stays 2^-16
+/// (`pipejob::depth_bias`).
+pub static D16S8_AS_D32: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether the depth format `f` (DXGI) is a 16-bit one a float format stands in for.
+pub fn d16_as_d32(f: u32) -> bool {
+    (118..=120).contains(&f) && D16S8_AS_D32.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// (Vulkan format, bytes per texel). `depth_ok`: the resource may be a depth
 /// target, so typeless formats with a depth twin map to the depth format.
 pub fn dxgi(f: u32, depth_ok: bool) -> Option<(F, u32)> {
+    let (vf, bytes) = console(f, depth_ok)?;
+    Some((if vf == F::D16_UNORM_S8_UINT && d16_as_d32(f) { F::D32_SFLOAT_S8_UINT } else { vf }, bytes))
+}
+
+/// [`dxgi`] with every format the console has.
+fn console(f: u32, depth_ok: bool) -> Option<(F, u32)> {
     Some(match f {
         1 | 3 => (F::R32G32B32A32_UINT, 16),
         2 => (F::R32G32B32A32_SFLOAT, 16),
@@ -309,6 +325,14 @@ mod tests {
             if bytes != t.bytes { bad.push(format!("DXGI {f} -> {v:?}: {bytes} here, {} in the layout table", t.bytes)); }
         }
         assert!(bad.is_empty(), "{bad:#?}");
+    }
+
+    #[test]
+    fn a_float_format_stands_in_for_16_bit_depth_with_stencil_only() {
+        assert_eq!(console(118, false).unwrap().0, F::D16_UNORM_S8_UINT);
+        assert!(!d16_as_d32(118), "off until a device without the format sets it");
+        assert!((1..=120).all(|f| f == 118 || console(f, false).is_none_or(|v| v.0 != F::D16_UNORM_S8_UINT)));
+        assert!([119, 120].iter().all(|&f| console(f, true).unwrap().0 == F::D16_UNORM_S8_UINT));
     }
 
     #[test]

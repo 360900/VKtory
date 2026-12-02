@@ -1,7 +1,8 @@
 //! What the ExecuteIndirect clamp (shaders/clamp.comp) changed in the title's records, reported
 //! (AGENTS.md rule 32: unexpected input fails loudly). The clamp runs on the GPU; each record it
-//! changes other than by its count buffer goes into a small host-visible report buffer (its count, and
-//! the last 64 entries: tag, kind and reason, the five words read). At each present the new entries
+//! changes other than by its count buffer (a draw without instances aside: empty either way) goes
+//! into a small host-visible report buffer (its count, and the last 64 entries: tag, kind and reason,
+//! the five words read). At each present the new entries
 //! are read; each is a rule-32 error (`umem::loud::fail`: the first 16 of each kind/reason logged in
 //! full with the op's pipeline and frame, the tag indexing [`Tags`], filled when the clamp is
 //! recorded; an abort under VKB_STRICT=1), and counted per kind in the issue lines (`note`). Owner shore-jar (greenfield/shore-jar), after the mesh records whose y/z

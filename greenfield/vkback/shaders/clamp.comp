@@ -14,8 +14,9 @@
 //   min(y, 1), min(z, 1), so a record with y or z 0 ran no group at all, uncounted: the mangrove bank,
 //   the sea of the boat intro and their shadows were never drawn (shore-jar; port of VIctory-NVIDIA
 //   216bca964, victory-gpu indirect.rs / indirect/batch.rs).
-// Every record changed here other than by its count (AGENTS.md rule 32) is reported: the report buffer at
-// REP_LO/REP_HI (specialization constants) counts them in word 0 and keeps the last 64 as 8 words each:
+// Every record changed here other than by its count (AGENTS.md rule 32) is reported, a draw without
+// instances aside (empty either way): the report buffer at REP_LO/REP_HI (specialization constants)
+// counts them in word 0 and keeps the last 64 as 8 words each:
 // the tag (`tag`, the CPU's index of the op: pipeline and frame), kind | why << 8, the five words read.
 // why: 1 mesh x over 65,535 (run empty), 2 mesh y or z neither 0 nor 1 (run as x, 1, 1), 4 draw count
 // 2^23 or more (run empty), 8 draw instances capped, 16 dispatch dimensions capped, 32 dispatch over
@@ -41,7 +42,7 @@ void main() {
     uint why = 0u;
     bool counted_out = uint64_t(p.cnt) != 0ul && p.cnt.w[0] == 0u;
     if (kind == 0u || kind == 1u) { // Draw / DrawIndexed: count, instances, ...
-        if (a >= MOST_DRAW && !counted_out) why |= 4u;
+        if (a >= MOST_DRAW && b != 0u && !counted_out) why |= 4u;
         if (a >= MOST_DRAW || counted_out) { a = 0u; b = 0u; }
         uint cap = (1u << 26) / max(a, 1u);
         if (b > cap) { b = cap; why |= 8u; }

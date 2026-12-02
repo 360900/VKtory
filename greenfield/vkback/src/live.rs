@@ -166,7 +166,14 @@ pub struct LiveStats {
     pub textures_empty: u64,
     /// Slots written again after a texture-room refusal (`VulkanBackend::retry_slots`).
     pub slots_retried: u64,
+    /// A list read a slot naming a resource the title had already destroyed (`live/slots.rs`).
+    pub destroyed_slot_reads: u64,
 }
+
+/// TASKS "Descriptors read at record time": slot reads checked against title memory at execute time,
+/// and of those the words rewritten since the PE recorded them (`VKB_DESC_REWRITE_CHECK`).
+pub(crate) static DESC_REWRITES: [std::sync::atomic::AtomicU64; 2] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 2];
 
 pub struct Live {
     pub be: VulkanBackend,
@@ -368,7 +375,13 @@ impl Live {
             (self.log)("vkback live: batch() after take_decoder(): the batch is left out");
             return;
         };
-        let d = dec.decode(b.to_vec());
+        let d = match dec.decode(b.to_vec()) {
+            Ok(d) => d,
+            Err(e) => {
+                (self.log)(&format!("vkback live: invalid renderer event batch: {e}"));
+                return;
+            }
+        };
         self.run(&d);
         dec.reuse(d);
         self.decoder = Some(dec);
@@ -397,7 +410,8 @@ impl Live {
                 self.lost_handled = true;
                 // Remaps are not waited for any more (the remapper maps what is left in order).
                 crate::maporder::stop();
-                (self.log)(&format!("vkback live: DEVICE LOST at present {}; the renderer stops recording and frees its work (issues: {:?})", self.stats.presents, self.be.issues.iter().filter(|(k, _)| k.contains("lost") || k.contains("failed")).collect::<Vec<_>>()));
+                let fault = self.be.d.keep.as_ref().and_then(|m| m.device_fault()).unwrap_or_else(|| "the driver gives no account".into());
+                (self.log)(&format!("vkback live: DEVICE LOST at present {}: {fault}; the renderer stops recording and frees its work (issues: {:?})", self.stats.presents, self.be.issues.iter().filter(|(k, _)| k.contains("lost") || k.contains("failed")).collect::<Vec<_>>()));
                 self.be.release_after_loss();
             }
             self.answer_signals(d);
