@@ -392,6 +392,15 @@ a sample is suspect: repeat without `VICTORY_STACKS` before reading it as the ti
 
 ## Performance
 
+### Measure a scene
+
+- Run `tools/measure.sh <save> [bin dir] [world seconds]` to record one named save with both
+  locks held. The default report window is the first 140 seconds after the world marker.
+  `RUN_SECS` bounds the whole launch, including loading, and defaults to 360 seconds.
+- The run folder contains `lat.txt` and `report.txt`. A missing world marker or a trace
+  that ends before the requested window is an error. For an A/B comparison, use the same
+  save and window for all runs and check the report for any fresh shader translation.
+
 ### Save points
 - `tools/save.sh backup|restore|add|list`: named copies of the title's save folder in the prefix
   (`VKTORY_PREFIX`), kept under `VKTORY_DATA/saves-backup/`. `add <name> <zip-or-dir>` stores a save without
