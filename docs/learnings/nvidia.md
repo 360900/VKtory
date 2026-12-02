@@ -25,7 +25,7 @@ What differs from RADV for umem and vkback, measured on an RTX 5080 (16 GB), dri
 
 | | RADV (RX 9070 XT) | NVIDIA (RTX 5080) |
 | --- | --- | --- |
-| CPU-visible VRAM | the whole heap | a heap of its own, 246 MiB (type 4) |
+| CPU-visible VRAM | the whole heap | Resizable BAR off (this machine): a heap of its own, 246 MiB (type 4). On: the whole heap (*reported* for an RTX 5090, #168) |
 | mmap of an exported dma-buf | any page offset | offset 0 only (`EINVAL`), 1 GiB of VRAM `ENOMEM` |
 | host pointer import (memfd pages) | not used | types 2 and 3, `minImportedHostPointerAlignment` 4 KiB, 128 MiB in 5-36 ms |
 | sparse bind offset and size | 4 KiB accepted (reported: 64 KiB) | 64 KiB, less is `ERROR_VALIDATION_FAILED_EXT` |
@@ -47,8 +47,8 @@ What differs from RADV for umem and vkback, measured on an RTX 5080 (16 GB), dri
   validation layer does not check it. umem says so once at the first window ("the sparse windows
   take memory types"). Nothing conformant is left on this driver: device-local memory has no CPU
   mapping at an offset, and without sparse windows a view cannot span chunks.
-- vkback's direct descriptors need the descriptor buffer in CPU-visible VRAM: 240 MiB do not fit the
-  246 MiB heap ("direct descriptors unavailable (staged writes stay)").
+- vkback's direct descriptors need the descriptor buffer in CPU-visible VRAM: without Resizable BAR
+  240 MiB do not fit the 246 MiB heap ("direct descriptors unavailable (staged writes stay)").
 
 ## Window addresses (solid)
 

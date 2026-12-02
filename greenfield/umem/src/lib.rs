@@ -718,7 +718,7 @@ impl Memory {
                 find(F::HOST_VISIBLE | F::HOST_COHERENT, F::DEVICE_LOCAL | F::HOST_CACHED),
             ];
             let mut heaps = types.map(|t| t.map(|t| mp.memory_types[t as usize].heap_index).unwrap_or(0));
-            // The VRAM heap is the one device-local memory comes from (NVIDIA's CPU-visible type has a heap of its own, 246 MiB).
+            // The VRAM heap is the one device-local memory comes from (without Resizable BAR NVIDIA's CPU-visible type has a heap of its own, 246 MiB).
             if let Some(t) = find(F::DEVICE_LOCAL, F::empty()) { heaps[0] = mp.memory_types[t as usize].heap_index; }
             let mut p11 = vk::PhysicalDeviceMaintenance3Properties::default();
             let mut p2 = vk::PhysicalDeviceProperties2::default().push_next(&mut p11);

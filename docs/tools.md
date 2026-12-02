@@ -260,7 +260,7 @@ a sample is suspect: repeat without `VICTORY_STACKS` before reading it as the ti
 - **Where:** vkback `desccheck.rs`, `cbpool.rs`, `residency.rs` (cmdpool-fault, cmdpool-2). Learnings cmdpool-fault.md.
 
 ### Host memory behind a sparse window (umem tests/host_probe.rs)
-- **Answers:** on a driver without CPU-visible VRAM: which external memory binds into a window, whether CPU and GPU
+- **Answers:** on a driver whose exported memory maps at offset 0 only: which external memory binds into a window, whether CPU and GPU
   see the same bytes through a view at a 4 KiB offset, import and bind times, shader read speed by where the pages
   live. NVIDIA's chunk source rests on it (nvidia.md).
 - **Run:** `cargo test -p umem --release --test host_probe -- --ignored --nocapture`. **Cost:** seconds, own device.

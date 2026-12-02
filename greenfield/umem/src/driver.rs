@@ -10,7 +10,8 @@ pub(crate) struct Driver {
     /// Sparse binds are multiples of this.
     pub grain: u64,
     /// Chunks are memfd pages imported with VK_EXT_external_memory_host, all of them system RAM
-    /// (`placed`): the driver's dma-bufs map at offset 0 only, and 246 MiB of its VRAM is CPU-visible.
+    /// (`placed`): the driver's dma-bufs map at offset 0 only, and without Resizable BAR
+    /// 246 MiB of its VRAM is CPU-visible.
     pub host: bool,
 }
 impl Driver {
