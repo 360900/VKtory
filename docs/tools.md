@@ -253,6 +253,13 @@ a sample is suspect: repeat without `VICTORY_STACKS` before reading it as the ti
 - **Run:** `VICTORY_DSTORAGE_LOG=<run>/ds.txt` (dstor/run.sh `DSLOG=1`), `<scratch>/dstor/ds2.py <run> [from to]`.
 - **Where:** victory-hle `dstorage/stream_log.rs` (own writer thread, rule 31).
 
+### The driver's account of a lost device (VK_EXT_device_fault)
+- **Answers:** what the driver says faulted: kind and address of the access, address of the instruction, its own
+  codes. Found a read one page past a buffer on NVIDIA's driver (the reported address was that page).
+- **Run:** always on where the driver offers the extension: `grep 'DEVICE LOST' <run>/vk.log`.
+- **Where:** umem `fault.rs` (`Memory::device_fault`), vkback `live.rs`. **Limits:** a loss the driver does not
+  explain reads "the driver gives no account".
+
 ### m2 device-loss checks (desccheck.rs, VKB_DBUF0_SENTINEL, VKB_POOL_TRIM_MS)
 - **Answers:** stale descriptor-buffer base, draws without a descriptor bind, slot writes out of range (always on,
   counted); `VKB_DBUF0_SENTINEL=1` keeps the old dbuf0 at the window base with a canary; `VKB_POOL_TRIM_MS=0` trims
