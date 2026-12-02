@@ -198,6 +198,9 @@ to translate or compile new shaders are exempt and reported separately.
   creation per 45 s stream-in by 62 %; 700-1,250 new images can still come in one Execute.
 - **Idea:** reuse images of the same description and size instead of creating new ones; create the rest on a
   helper thread ahead of the Execute that needs them (the slot stays as it is meanwhile, counted).
+- **Measured (issue #226, 963df8e, house, 233 steady-state image batches):** placed image creation in `write_view`
+  averages 1.1 ms a batch (p50 0.37, max 12.4); the Vulkan creation itself is ~0.03 ms an image, so the first fill,
+  not `vkCreateImage`, is the larger half. Pooling images (#190) helps only that smaller half.
 - **Start:** `greenfield/vkback/src/imgmake.rs`, `arena.rs`, `slotwrite.rs`; `docs/learnings/stream-spikes.md`.
 
 ### GPU time: ray tracing and GI compute
@@ -275,6 +278,9 @@ to translate or compile new shaders are exempt and reported separately.
   textures marked) and the texture refresh. Reading the console layout in the shader would remove the copy, the
   watch and the refresh, at the cost of slower sampling (no hardware filtering across tiles, address math per read).
   Not measured; no evidence yet that it pays.
+- **Measured (issue #227, 963df8e, house city view, 142 frames over 50 ms):** fill prepare 1.25 ms, detile runs
+  1.05 ms and source sweep 0.66 ms per slow frame. Still missing for the model: the per-sample cost of detiling in
+  the shader instead.
 - **Start:** `greenfield/frame/src/tiling.rs` (the layouts), `greenfield/vkback/src/fill.rs` (GPU detile), the
   texture watch (`watch.rs`); a first step is a cost model: texture-refresh GPU ms and watch CPU ms against an
   estimate of per-sample cost on one heavy pass.
@@ -284,6 +290,9 @@ to translate or compile new shaders are exempt and reported separately.
 - **Known:** seen at 13-43 s and ~104 s into the boat run; the presenting thread is blocked, not busy (on the CPU
   18 ms of a 2,572 ms frame). Needs a stack dump of the presenting thread triggered when no title batch arrives for
   over 500 ms.
+- **Not reproduced (issue #228, 963df8e, two 90 s boat runs on an RX 9070 XT):** no 0.3-2.6 s gap in frame
+  delivery; the largest stall entries were 209-230 ms of renderer CPU wait per ~5 s window. Retest on the machine
+  and save that showed them before closing.
 - **Start:** `greenfield/vkback/src/frec.rs`, `greenfield/wine/vkback-unix/src/lib.rs` (ptrace permission for
   dumps); `docs/learnings/boat30.md`.
 
@@ -742,6 +751,8 @@ to translate or compile new shaders are exempt and reported separately.
     normal. So the title waits on something at that handoff (streaming, an async call, audio?).
   - Lead: the XAsync completion race fixed in the cool_fox fork is present in ours (see the fork notes).
 - **Next time it hangs:** keep the game open and take thread stack dumps of the title: they show what it waits on.
+- **Not reproduced (issue #234, 963df8e):** none of 20 recent house, boat-with-cutscene and prison runs had a
+  window of 1 draw a frame. When it happens again: keep the game open and take title-thread stack dumps.
 - **Start:** `greenfield/tools/frec/frames.py`, `docs/learnings/boat30.md`.
 
 ### Phone calls, TVs and reverb through the audio DSP
@@ -807,6 +818,9 @@ Route today: console RDNA ISA -> victory-shader -> DXIL -> dxil-spirv -> SPIR-V 
   and the shader/loop id in a small buffer the renderer reads after each frame, logged as an error); (2) run
   the reference scenes and list which loops are cut; (3) fix the causes (data not there yet), then raise or drop
   the limits; a guard that stays logs every hit. The switch goes with step 3.
+- **Stale numbers (issue #231, code read on 963df8e):** the default is now `1 << 20` (`emit/lower.rs` `LOOP_LIMIT`),
+  and `tools/play.sh` / `store-warm.sh` set `VICTORY_SHADER_LOOP_LIMIT=4096` for runs. A cut is still silent
+  (`count_iteration` only branches out). Step 1 (report each cut with a shader/loop id) stays open.
 - **Start:** `crates/victory-shader/src/emit/lower.rs` (`count_iteration`, `abort_block`, `LOOP_LIMIT`) as the
   reference for the new translator; `crates/victory-shader/src/emit/mod.rs` (`loop_limit`).
 
@@ -919,6 +933,9 @@ Route today: console RDNA ISA -> victory-shader -> DXIL -> dxil-spirv -> SPIR-V 
   `use_shader_cache`, read by `pipeline.rs`, `queue.rs`, `vklive.rs`) is the D3D12 path's: vkback has its own store
   (`vkback/src/shader.rs` `cache_folder`, keyed on every translator switch). Its hand-kept switch list misled a PR
   review (#36, 2026-12-01). Check what of it a run still reaches, then delete it (or keep only what vkback calls).
+- **Not safe to delete yet (issue #232, house run on 963df8e):** victory-gpu's `shader_cache.rs` is still reached in
+  a `VICTORY_VKBACK` run (it reads `VICTORY_SHADER_LOOP_LIMIT` and opens the translator's cache), so removing it
+  changes startup; find and move what still reaches it first.
 - **Start:** `crates/victory-gpu/src/`, `crates/victory-hle/src/modules/xmem.rs` (`MEM_WRITE_WATCH`).
 
 ### Every crate's switches in the toggle inventory
@@ -978,6 +995,8 @@ Route today: console RDNA ISA -> victory-shader -> DXIL -> dxil-spirv -> SPIR-V 
 ### Event stream
 - **Goal:** one definition of the event stream (vicrec's format) shared by the recording side and vkback live;
   decode once only if a measurement shows the cost.
+- **Known (issue #240):** the format is defined twice, `vicrec/src/event.rs` and victory-gpu `record.rs`, with separate
+  `Entry` enums that can drift. PR #235 shares the kinds and entry numbers from `vicrec/src/wire.rs`.
 - **Start:** `greenfield/vicrec/`, `crates/victory-gpu/src/record.rs`, `greenfield/vkback/src/live.rs`.
 
 ### Code only the capture tools used
@@ -991,6 +1010,10 @@ Route today: console RDNA ISA -> victory-shader -> DXIL -> dxil-spirv -> SPIR-V 
 - **Goal:** detect title writes to textures without page guards (1.5-4.6 ms a frame of refresh work, and a race),
   for example from the title's own copy/upload calls plus GPU-written ranges; then retire the page watch from the
   Vulkan build.
+- **Known (issue #233, code read on 963df8e):** the title's own copy and upload calls (`Call::CopyResource`,
+  `CopyTextureRegion`, `CopyBufferRegion` in `live.rs`) do not mark destination ranges written, so a watched
+  texture over a copy destination is only refreshed when something else writes there. `title_written` is fed only by
+  WRITTEN events.
 - **Start:** `crates/victory-gpu/src/watch.rs`, `greenfield/vkback/src/texwatch.rs`.
 
 ---
@@ -1362,6 +1385,10 @@ Route today: console RDNA ISA -> victory-shader -> DXIL -> dxil-spirv -> SPIR-V 
   textures could spill to GTT). Spilling now replaces refusals, but driver-internal VRAM grew 0.45 -> 2.7 GB with
   texture churn in one measurement. Keep room for the compositor on both heaps, and track memory by owner over long
   runs (`UMEM_MEMREPORT=1`).
+- **Measured (issue #241, 963df8e, RX 9070 XT, 30 min house walk, `UMEM_MEMREPORT=1`):** no black world and flat
+  VRAM/GTT, but arena images grew 1,060 (~1.3 GB) -> 38,869 (~6.6 GB) and texture copies 394 -> 37,680, with 20,486
+  textures in GTT (279,881 spills) and no VRAM pressure; fps p50 per 5 min fell 27.7 -> 24.7. Lead for the house
+  "creep over time": find why copies keep growing (never let go? made again?) and whether the fps drop follows them.
 - **Start:** `greenfield/vkback/src/residency.rs`, `greenfield/umem/src/memreport.rs`; `docs/learnings/vram.md`,
   `docs/learnings/vram-3.md`.
 
