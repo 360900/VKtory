@@ -76,8 +76,6 @@ pub mod signature;
 mod switch;
 pub mod timeline;
 #[cfg(windows)]
-pub mod titlewrite;
-#[cfg(windows)]
 mod upload;
 mod upload_wait;
 #[cfg(windows)]
